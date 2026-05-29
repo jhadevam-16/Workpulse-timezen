@@ -267,12 +267,12 @@ async function dbSyncUsers(users) {
 }
 
 /* Rename a team across all users in the DB */
-async function dbRenameTeam(oldName, newName) {
+async function dbRenameTeam(oldName, newName, leadId) {
   try {
     const res = await fetch(`${API_BASE}/teams/rename`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ oldName, newName }),
+      body: JSON.stringify({ oldName, newName, leadId }),
     });
     if (!res.ok) {
       if (res.status === 404) {
@@ -2662,35 +2662,61 @@ function TeamsPage({ reports, users, setUsers, role, skipNextSync }) {
   const [renameOk, setRenameOk]     = useState(null);   // lead.id that just succeeded
 
   /* Local team name map: { [lead.id]: "Live Team Name" }
-     Built once from DB users, then only updated by explicit renames.
-     We never re-seed from users after a rename — doing so would
-     overwrite the just-saved name because setUsers() triggers
-     this component to re-render before the DB round-trip completes. */
-  const buildTeamNames = (usersList) => {
-    const map = Object.fromEntries(LEADS.map(l => [l.id, l.team])); // static fallbacks
-    LEADS.forEach(lead => {
-      // Lead's own DB record matched by email
-      const dbLead = usersList.find(u => u.email === lead.email && u.role === "lead");
-      if (dbLead?.team) { map[lead.id] = dbLead.team; return; }
-      // Any employee of this lead
-      const anyMember = usersList.find(u => u.leadId === lead.id);
-      if (anyMember?.team) map[lead.id] = anyMember.team;
-    });
-    return map;
-  };
+     Fetched fresh from the DB every time TeamsPage mounts so a rename
+     is always reflected after navigation or re-login — no stale cache. */
+  const [teamNames, setTeamNames] = useState({});
 
-  const [teamNames, setTeamNames] = useState(() => buildTeamNames(users));
-
-  /* Seed ONCE when users first arrive from the DB (empty → populated).
-     After that, teamNames is only updated by an explicit rename — never
-     overwritten by a users state change.                               */
-  const seededRef = useRef(false);
   useEffect(() => {
-    if (!seededRef.current && users.length > 0) {
-      seededRef.current = true;
-      setTeamNames(buildTeamNames(users));
-    }
-  }, [users]);
+    /* Show static names immediately so nothing flickers while fetching */
+    const fallback = Object.fromEntries(LEADS.map(l => [l.id, l.team]));
+    setTeamNames(fallback);
+
+    /* Fetch authoritative names from WorkPulse_Teams (keyed by leadId).
+       If the table is empty this is the first ever load — seed it with
+       the current static names so future renames have a base row to MERGE. */
+    fetch(`${API_BASE}/teams/names`)
+      .then(r => r.json())
+      .then(data => {
+        if (!Array.isArray(data.teams)) return;
+
+        if (data.teams.length === 0) {
+          /* First run — seed WorkPulse_Teams from static LEADS so renames
+             can MERGE against an existing row going forward.              */
+          fetch(`${API_BASE}/teams/seed`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              teams: LEADS.map(l => ({ leadId: l.id, teamName: l.team })),
+            }),
+          }).catch(() => {});
+          /* teamNames stays as the static fallback — that IS correct here */
+          return;
+        }
+
+        /* Build leadId → teamName map from DB and apply it */
+        setTeamNames(prev => {
+          const next = { ...prev };
+          data.teams.forEach(({ leadId, teamName }) => {
+            if (leadId && teamName) next[leadId] = teamName;
+          });
+          return next;
+        });
+      })
+      .catch(() => {
+        /* Network/server error — static fallback already showing; also
+           try the users prop as a secondary source.                      */
+        setTeamNames(prev => {
+          const next = { ...prev };
+          LEADS.forEach(lead => {
+            const dbLead = users.find(u => u.email === lead.email && u.role === "lead");
+            if (dbLead?.team) { next[lead.id] = dbLead.team; return; }
+            const anyMember = users.find(u => u.leadId === lead.id);
+            if (anyMember?.team) next[lead.id] = anyMember.team;
+          });
+          return next;
+        });
+      });
+  }, []); // runs on every TeamsPage mount — intentionally no deps
 
   const toggle = id => setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
 
@@ -2725,7 +2751,7 @@ function TeamsPage({ reports, users, setUsers, role, skipNextSync }) {
     setRenameBusy(true);
     setRenameErr("");
     try {
-      await dbRenameTeam(oldName, newName);
+      await dbRenameTeam(oldName, newName, lead.id);
 
       /* 1. Update local display immediately — this is what the user sees */
       setTeamNames(prev => ({ ...prev, [lead.id]: newName }));

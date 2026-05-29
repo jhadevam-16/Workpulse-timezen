@@ -93,7 +93,20 @@ async function initDB() {
     )
   `);
 
-  console.log("[WorkPulse] ✅ Tables verified: WorkPulse_Users, WorkPulse_TimeLog");
+  /* ── WorkPulse_Teams ── */
+  await p.request().query(`
+    IF NOT EXISTS (
+      SELECT 1 FROM INFORMATION_SCHEMA.TABLES
+      WHERE TABLE_NAME = 'WorkPulse_Teams'
+    )
+    CREATE TABLE WorkPulse_Teams (
+      Lead_ID    VARCHAR(20)  NOT NULL PRIMARY KEY,  -- matches static LEADS id (l1, l2, ...)
+      Team_Name  VARCHAR(50)  NOT NULL,
+      Updated_At DATETIME2    NOT NULL DEFAULT GETUTCDATE()
+    )
+  `);
+
+  console.log("[WorkPulse] ✅ Tables verified: WorkPulse_Users, WorkPulse_TimeLog, WorkPulse_Teams");
 }
 
 /* ── Helper: format a JS Date (returned by mssql) to YYYY-MM-DD ── */
@@ -551,12 +564,62 @@ app.post("/api/auth/login", async (req, res) => {
 });
 
 
+/* GET /api/teams/names
+   Returns { teams: [{ leadId, teamName }] } from WorkPulse_Teams.
+   This table is keyed by the static Lead_ID (l1, l2, …) and is
+   the single source of truth for renamed team names.
+   Returns empty array on first run — client will call /teams/seed. */
+app.get("/api/teams/names", async (req, res) => {
+  try {
+    const p      = await getPool();
+    const result = await p.request().query(
+      `SELECT Lead_ID AS leadId, Team_Name AS teamName FROM WorkPulse_Teams`
+    );
+    res.json({ teams: result.recordset });
+  } catch (e) {
+    console.error("[WorkPulse] GET /teams/names:", e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/* POST /api/teams/seed
+   Called by TeamsPage on first mount when WorkPulse_Teams is empty.
+   Inserts the initial (leadId → teamName) rows WITHOUT overwriting
+   any existing row — so a prior rename is never rolled back.
+   Body: { teams: [{ leadId, teamName }] }                          */
+app.post("/api/teams/seed", async (req, res) => {
+  const { teams } = req.body;
+  if (!Array.isArray(teams) || teams.length === 0)
+    return res.status(400).json({ error: "teams array required" });
+
+  try {
+    const p = await getPool();
+    for (const { leadId, teamName } of teams) {
+      if (!leadId || !teamName) continue;
+      await p.request()
+        .input("LeadID",   sql.VarChar(20), leadId)
+        .input("TeamName", sql.VarChar(50), teamName)
+        .query(`
+          IF NOT EXISTS (SELECT 1 FROM WorkPulse_Teams WHERE Lead_ID = @LeadID)
+            INSERT INTO WorkPulse_Teams (Lead_ID, Team_Name)
+            VALUES (@LeadID, @TeamName)
+        `);
+    }
+    console.log(`[WorkPulse] 🌱 Seeded WorkPulse_Teams (${teams.length} leads)`);
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("[WorkPulse] POST /teams/seed:", e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
 /* POST /api/teams/rename
-   Renames a team across all users in WorkPulse_Users.
-   Body: { oldName: "Engineering", newName: "Platform" }
-   Returns: { ok: true, updated: <rowsAffected> }             */
+   Renames a team in WorkPulse_Users AND persists the new name in
+   WorkPulse_Teams (keyed by the static leadId from the frontend).
+   Body: { oldName: "Engineering", newName: "Platform", leadId: "l1" }
+   Returns: { ok: true, updated: <rowsAffected> }                    */
 app.post("/api/teams/rename", async (req, res) => {
-  const { oldName, newName } = req.body;
+  const { oldName, newName, leadId } = req.body;
   if (!oldName || !newName) {
     return res.status(400).json({ error: "oldName and newName are required" });
   }
@@ -565,6 +628,8 @@ app.post("/api/teams/rename", async (req, res) => {
   }
   try {
     const p      = await getPool();
+
+    /* 1 — Update every user whose Team matches the old name */
     const result = await p.request()
       .input("OldName", sql.VarChar(50), oldName.trim())
       .input("NewName", sql.VarChar(50), newName.trim())
@@ -574,6 +639,24 @@ app.post("/api/teams/rename", async (req, res) => {
         WHERE  Team = @OldName
       `);
     const updated = result.rowsAffected[0];
+
+    /* 2 — Persist the rename in WorkPulse_Teams so the correct name is
+            returned by GET /teams/names on every future TeamsPage mount. */
+    if (leadId) {
+      await p.request()
+        .input("LeadID",   sql.VarChar(20), leadId)
+        .input("TeamName", sql.VarChar(50), newName.trim())
+        .query(`
+          MERGE WorkPulse_Teams AS target
+          USING (VALUES (@LeadID, @TeamName)) AS source (Lead_ID, Team_Name)
+          ON target.Lead_ID = source.Lead_ID
+          WHEN MATCHED     THEN UPDATE SET Team_Name  = source.Team_Name,
+                                           Updated_At = GETUTCDATE()
+          WHEN NOT MATCHED THEN INSERT (Lead_ID, Team_Name)
+                                VALUES (source.Lead_ID, source.Team_Name);
+        `);
+    }
+
     console.log(`[WorkPulse] ✏️  Team renamed "${oldName}" → "${newName}" (${updated} user(s) updated)`);
     res.json({ ok: true, updated });
   } catch (e) {
