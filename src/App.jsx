@@ -81,7 +81,7 @@ const INITIAL_USERS = [];  // kept so useState(INITIAL_USERS) compiles without c
     • WorkPulse_TimeLog  — every Log Time submission
     • WorkPulse_Users    — all user accounts (auto-synced)
 */
-const API_BASE = "http://localhost:3001/api";
+const API_BASE = "https://workpulse.vglgroup.com/api";
 
 /* ─── TIMELOG API ──────────────────────────────────────────── */
 

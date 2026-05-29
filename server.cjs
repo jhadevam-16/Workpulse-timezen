@@ -6,7 +6,7 @@ const bcrypt   = require("bcrypt");
 const SALT_ROUNDS = 12;   // bcrypt work factor
 
 const app  = express();
-const PORT = 3001;
+const PORT = 6011;
 
 app.use(cors());
 app.use(express.json({ limit: "5mb" }));
