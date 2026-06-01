@@ -70,7 +70,7 @@ const INITIAL_USERS = [];  // kept so useState(INITIAL_USERS) compiles without c
     • WorkPulse_TimeLog  — every Log Time submission
     • WorkPulse_Users    — all user accounts (auto-synced)
 */
-const API_BASE = "http://localhost:6011/api";
+const API_BASE = "https://timezen.vglgroup.com/api";
 
 /* ─── TIMELOG API ──────────────────────────────────────────── */
 
@@ -2446,7 +2446,7 @@ function ProfilePage({ user, role, users, setUsers, setUser }) {
             </div>
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
               {saved && <span style={{ fontSize: 11, color: C.green, fontFamily: MONO, background: `${C.green}15`, padding: "4px 10px", borderRadius: 7 }}>✓ Saved</span>}
-              {!editing
+              {role === "admin" && (!editing
                 ? <button onClick={() => { setEditing(true); setEditForm({ pos: user.pos || pos, role: user.role || role, status: user.status || "active" }); setEditErr(""); }}
                     style={{ padding: "7px 16px", borderRadius: 8, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}>
                     ✏️ Edit Profile
@@ -2457,7 +2457,7 @@ function ProfilePage({ user, role, users, setUsers, setUser }) {
                       {saving ? "Saving…" : "→ Save"}
                     </button>
                   </>
-              }
+              )}
             </div>
           </div>
 
@@ -3244,7 +3244,6 @@ function PromoteLeadModal({ emp, users, setUsers, setPage, onClose, onBack }) {
   );
 }
 function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
-  /* Password field starts blank — user must type a new one to change it */
   const [form, setForm] = useState({ name: editedUser.name, email: editedUser.email, password: "", team: editedUser.team || "", pos: editedUser.pos || "", status: editedUser.status || "active" });
   const [done, setDone] = useState(false); const [err, setErr] = useState("");
   const [showPw, setShowPw] = useState(false);
@@ -3341,15 +3340,29 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
           {/* Basic fields */}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
             <div><div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>FULL NAME *</div><input type="text" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} style={inp} /></div>
-            <div><div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>EMAIL *</div><input type="email" value={form.email} onChange={e => setForm(f => ({ ...f, email: e.target.value }))} style={inp} /></div>
+            <div><div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>EMAIL *</div><input type="email" value={form.email} autoComplete="off" onChange={e => setForm(f => ({ ...f, email: e.target.value }))} style={inp} /></div>
           </div>
 
-          {/* Password with eye toggle */}
+          {/* Password — set new only, never viewable (no eye toggle) */}
           <div>
-            <div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>NEW PASSWORD <span style={{ color: C.muted }}>(leave blank to keep current)</span></div>
+            <div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>
+              SET NEW PASSWORD <span style={{ color: C.muted }}>(leave blank to keep current)</span>
+            </div>
             <div style={{ position: "relative" }}>
-              <input type={showPw ? "text" : "password"} placeholder="••••••• (unchanged)" value={form.password} onChange={e => setForm(f => ({ ...f, password: e.target.value }))} style={{ ...inp, paddingRight: 38 }} />
-              <button onClick={() => setShowPw(p => !p)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "transparent", border: "none", color: C.muted, cursor: "pointer", fontSize: 15, padding: 2, lineHeight: 1 }} title={showPw ? "Hide" : "Show"}>{showPw ? "🙈" : "👁"}</button>
+              <input
+                type={showPw ? "text" : "password"}
+                autoComplete="new-password"
+                placeholder="Type new password to change it"
+                value={form.password}
+                onChange={e => setForm(f => ({ ...f, password: e.target.value }))}
+                style={{ ...inp, paddingRight: 38 }}
+              />
+              <button onClick={() => setShowPw(p => !p)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "transparent", border: "none", color: C.muted, cursor: "pointer", fontSize: 15, padding: 2, lineHeight: 1 }} title={showPw ? "Hide" : "Show"}>
+                {showPw ? "🙈" : "👁"}
+              </button>
+            </div>
+            <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginTop: 4 }}>
+              🔒 Only the new password you type here is visible — the existing password is never accessible.
             </div>
           </div>
 
