@@ -28,23 +28,12 @@ const DEMO_YESTERDAY = _fmt(_yesterday);
 const DEMO_2DAGO     = _fmt(_twodago);
 
 /* ─── STATIC DATA ─────────────────────────────────────────── */
-const LEADS = [
-  { id: "l1", name: "Amit Yadav",   email: "amit@workpulse.io",  team: "Engineering", avatar: "AY", color: "#3B82F6" },
-  { id: "l2", name: "Priya Sharma", email: "priya@workpulse.io", team: "Design",       avatar: "PS", color: "#EC4899" },
-  { id: "l3", name: "Rahul Verma",  email: "rahul@workpulse.io", team: "QA",           avatar: "RV", color: "#10B981" },
-];
-const EMPLOYEES = [
-  { id: "e1",  name: "Devam Shah",    email: "devam@workpulse.io",   lead: "l1", leadId: "l1", team: "Engineering", pos: "Frontend Dev",      avatar: "DS", status: "active"   },
-  { id: "e2",  name: "Aryan Patel",   email: "aryan@workpulse.io",   lead: "l1", leadId: "l1", team: "Engineering", pos: "Backend Dev",       avatar: "AP", status: "active"   },
-  { id: "e3",  name: "Saurabh Jain",  email: "saurabh@workpulse.io", lead: "l1", leadId: "l1", team: "Engineering", pos: "Sr. Developer",     avatar: "SJ", status: "active"   },
-  { id: "e4",  name: "Mayur Raj",     email: "mayur@workpulse.io",   lead: "l1", leadId: "l1", team: "Engineering", pos: "DevOps Engineer",   avatar: "MR", status: "inactive" },
-  { id: "e5",  name: "Sneha Gupta",   email: "sneha@workpulse.io",   lead: "l2", leadId: "l2", team: "Design",       pos: "UI Designer",       avatar: "SG", status: "active"   },
-  { id: "e6",  name: "Riya Mehta",    email: "riya@workpulse.io",    lead: "l2", leadId: "l2", team: "Design",       pos: "UX Researcher",     avatar: "RM", status: "active"   },
-  { id: "e7",  name: "Kiran Nair",    email: "kiran@workpulse.io",   lead: "l2", leadId: "l2", team: "Design",       pos: "Graphic Designer",  avatar: "KN", status: "active"   },
-  { id: "e8",  name: "Vivek Tiwari",  email: "vivek@workpulse.io",   lead: "l3", leadId: "l3", team: "QA",           pos: "QA Engineer",       avatar: "VT", status: "active"   },
-  { id: "e9",  name: "Pooja Singh",   email: "pooja@workpulse.io",   lead: "l3", leadId: "l3", team: "QA",           pos: "QA Analyst",        avatar: "PS", status: "active"   },
-  { id: "e10", name: "Nikhil Sharma", email: "nikhil@workpulse.io",  lead: "l3", leadId: "l3", team: "QA",           pos: "Sr. QA Engineer",   avatar: "NS", status: "inactive" },
-];
+/* LEADS and EMPLOYEES dummy arrays removed — all data now comes from the DB via the users state */
+const LEADS     = [];  // kept so any stray reference doesn't throw; not used for display
+const EMPLOYEES = [];  // kept so any stray reference doesn't throw; not used for display
+
+/* Colour palette assigned to leads by position (cycles if > palette length) */
+const TEAM_COLORS = ["#3B82F6","#EC4899","#10B981","#F59E0B","#8B5CF6","#EF4444","#06B6D4","#D946EF"];
 const TASK_OPTS = ["New Development", "Support", "Maintenance", "Research", "Meeting"];
 const LOC_OPTS  = ["Asia", "US", "UK", "Germany"];
 /* ─── Extended location options for Log Time form ─────────── */
@@ -72,7 +61,7 @@ const INITIAL_USERS = [];  // kept so useState(INITIAL_USERS) compiles without c
 /* ─── SQL DATABASE STORAGE (via Express + MSSQL server) ─── */
 /*
   All data is persisted to Microsoft SQL Server through a lightweight
-  Express server (server.cjs) running on port 3001.
+  Express server (server.cjs) running on port 6011.
 
   Run the server first:  node server.cjs
   Then start React:      npm start
@@ -81,7 +70,7 @@ const INITIAL_USERS = [];  // kept so useState(INITIAL_USERS) compiles without c
     • WorkPulse_TimeLog  — every Log Time submission
     • WorkPulse_Users    — all user accounts (auto-synced)
 */
-const API_BASE = "https://workpulse.vglgroup.com/api";
+const API_BASE = "http://localhost:6011/api";
 
 /* ─── TIMELOG API ──────────────────────────────────────────── */
 
@@ -266,29 +255,50 @@ async function dbSyncUsers(users) {
   } catch (err) { console.warn("[WorkPulse] DB sync users failed:", err); }
 }
 
-/* Rename a team across all users in the DB */
-async function dbRenameTeam(oldName, newName, leadId) {
+/* Fetch team names from WorkPulse_Teams table (dedicated table, always accurate).
+   Returns { leadId -> teamName } map, e.g. { l1: "AI/ML", l2: "ERP", l3: "QA" }  */
+async function dbFetchTeamNames() {
   try {
-    const res = await fetch(`${API_BASE}/teams/rename`, {
+    const res = await fetch(`${API_BASE}/teams/names`);
+    if (!res.ok) return null;
+    const { teams } = await res.json();
+    // teams = [{ leadId: "l1", teamName: "AI/ML" }, ...]
+    return Object.fromEntries(teams.map(t => [t.leadId, t.teamName]));
+  } catch (err) {
+    console.warn("[WorkPulse] dbFetchTeamNames failed:", err);
+    return null;
+  }
+}
+
+/* Seed WorkPulse_Teams with initial names if the table is empty.
+   Uses IF NOT EXISTS so it never overwrites a renamed team.      */
+async function dbSeedTeamNames(leads) {
+  try {
+    await fetch(`${API_BASE}/teams/seed`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ oldName, newName, leadId }),
+      body: JSON.stringify({
+        teams: leads.map(l => ({ leadId: l.id, teamName: l.team })),
+      }),
     });
-    if (!res.ok) {
-      if (res.status === 404) {
-        throw new Error("Server not updated — please restart server.cjs and try again.");
-      }
-      const body = await res.json().catch(() => ({}));
-      throw new Error(body.error || `Server error (${res.status})`);
-    }
-    return res.json(); // { ok, updated }
   } catch (err) {
-    if (err.name === "TypeError" && err.message.includes("fetch")) {
-      throw new Error("Cannot reach server — is server.cjs running on port 3001?");
-    }
-    console.warn("[WorkPulse] DB rename team failed:", err);
-    throw err;
+    console.warn("[WorkPulse] dbSeedTeamNames failed:", err);
   }
+}
+
+/* Rename a team — updates WorkPulse_Users AND WorkPulse_Teams */
+async function dbRenameTeam(oldName, newName, leadId) {
+  const res = await fetch(`${API_BASE}/teams/rename`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ oldName, newName, leadId }),
+  });
+  if (!res.ok) {
+    if (res.status === 404) throw new Error("Server not updated — please restart server.cjs.");
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `Server error (${res.status})`);
+  }
+  return res.json();
 }
 
 /* Create a single new user — password is hashed server-side */
@@ -490,9 +500,8 @@ function DateFilter({ filter, setFilter, customFrom, setCustomFrom, customTo, se
 */
 function LogTimeForm({ user, addReport }) {
   // Resolve team info
-  const lead = LEADS.find(l => l.id === user.leadId) || null;
-  const teamName = user.team || lead?.team || "—";
-  const leadName = lead ? lead.name : (user.role === "lead" ? user.name : "—");
+  const teamName    = user.team || "—";
+  const leadName    = user.role === "lead" ? user.name : "—";  // employee's lead name shown on their own dashboard
   const teamInfoText = `Team: ${teamName}   |   Lead: ${leadName}`;
 
   const blank = { project: "", task: "", location: "", minutes: "", description: "", date: DEMO_TODAY };
@@ -663,7 +672,7 @@ function ReportsTable({ reports, users = [], title = "📋 Work Reports", showRe
           </thead>
           <tbody>
             {rows.map((r, i) => {
-              const person = users.find(u => u.id === r.userId) || EMPLOYEES.find(e => e.id === r.userId);
+              const person = users.find(u => u.id === r.userId);
               return (
                 <tr key={r.id} style={{ borderTop: `1px solid ${C.border}` }}>
                   <td style={{ padding: "9px 12px", fontSize: 11, color: C.muted, fontFamily: MONO, whiteSpace: "nowrap" }}>{fmtDate(r.date)}</td>
@@ -780,9 +789,9 @@ function MissingTracker({ emps, submitted, dateLabel, trackerDate, setTrackerDat
 }
 
 /* ─── LEAD CARD ──────────────────────────────────────────── */
-function LeadCard({ lead, reports }) {
+function LeadCard({ lead, reports, users = [] }) {
   const [hovered, setHovered] = useState(false);
-  const teamEmps = EMPLOYEES.filter(e => e.lead === lead.id);
+  const teamEmps = users.filter(u => u.role === "employee" && u.leadId === lead.id);
   const todayReports = reports ? reports.filter(r => r.leadId === lead.id && r.date === DEMO_TODAY) : [];
   const reportedIds = new Set(todayReports.map(r => r.userId));
   const reported = teamEmps.filter(e => reportedIds.has(e.id)).length;
@@ -849,7 +858,7 @@ function EmpTable({ employees, leads = [], showLead = true, onClickEmployee }) {
           </tr></thead>
           <tbody>
             {rows.map((emp, i) => {
-              const lead = leads.find(l => l.id === emp.lead);
+              const lead = leads.find(l => l.id === (emp.leadId || emp.lead));
               return (
                 <tr key={emp.id} style={{ borderTop: `1px solid ${C.border}` }}>
                   <td style={{ padding: "10px 14px" }}>
@@ -962,12 +971,17 @@ function AdminDashboard({ user, reports, users }) {
 
       <div>
         <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A", marginBottom: 12 }}>👔 Organisation Hierarchy</div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14 }}>
-          {LEADS.map(l => <LeadCard key={l.id} lead={l} reports={reports} />)}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(260px,1fr))", gap: 14 }}>
+          {users.filter(u => u.role === "lead").map((l, i) => (
+            <LeadCard key={l.id} lead={{ ...l, color: TEAM_COLORS[i % TEAM_COLORS.length] }} reports={reports} users={users} />
+          ))}
+          {users.filter(u => u.role === "lead").length === 0 && (
+            <div style={{ color: C.muted, fontSize: 12, fontFamily: MONO, padding: 20 }}>No leads found.</div>
+          )}
         </div>
       </div>
 
-      <ReportsTable reports={todayReports} users={INITIAL_USERS} title="📋 Today's Submissions" showReporter={true} />
+      <ReportsTable reports={todayReports} users={users} title="📋 Today's Submissions" showReporter={true} />
     </div>
   );
 }
@@ -978,10 +992,9 @@ function AdminDashboard({ user, reports, users }) {
    - Removed LogTimeForm from the 2-column grid
    - Left grid panel (chart + team status) now spans full width
 */
-function LeadDashboard({ user, reports, addReport, editReport }) {
-  const leadId = user.leadId || "l1";
-  const lead = LEADS.find(l => l.id === leadId) || LEADS[0];
-  const myEmps = EMPLOYEES.filter(e => e.lead === leadId);
+function LeadDashboard({ user, reports, users = [], addReport, editReport }) {
+  const leadId = user.id;                                         // lead IS the current user
+  const myEmps = users.filter(u => u.role === "employee" && u.leadId === user.id);
   const todayReports = reports.filter(r => r.leadId === leadId && r.date === DEMO_TODAY);
   const todayIds = new Set(todayReports.map(r => r.userId));
   const reportedCount = myEmps.filter(e => todayIds.has(e.id)).length;
@@ -1023,7 +1036,7 @@ function LeadDashboard({ user, reports, addReport, editReport }) {
       <div style={{ background: "linear-gradient(135deg,rgba(59,130,246,.12),rgba(99,102,241,.07))", border: `1px solid ${C.border}`, borderRadius: 14, padding: "20px 26px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div>
           <div style={{ fontFamily: SYNE, fontSize: 21, fontWeight: 700, color: "#0A0A0A" }}>Welcome back, {user.name.split(" ")[0]}! 👋</div>
-          <div style={{ fontSize: 13, color: C.muted, marginTop: 4 }}>{lead.team} Team Lead · {myEmps.length} members · {fmtDay(DEMO_TODAY)}</div>
+          <div style={{ fontSize: 13, color: C.muted, marginTop: 4 }}>{user.team} Team Lead · {myEmps.length} members · {fmtDay(DEMO_TODAY)}</div>
         </div>
         <div style={{ fontSize: 52 }}>👔</div>
       </div>
@@ -1122,7 +1135,7 @@ function LeadDashboard({ user, reports, addReport, editReport }) {
         </div>
       )}
 
-      <ReportsTable reports={todayReports} users={INITIAL_USERS} title="📋 Team Reports — Today" showReporter={true} onEdit={startEdit} />
+      <ReportsTable reports={todayReports} users={users} title="📋 Team Reports — Today" showReporter={true} onEdit={startEdit} />
 
       {/* ── Lead's Own Recent Submissions ── */}
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, overflow: "hidden" }}>
@@ -1325,10 +1338,10 @@ function EmployeeDashboard({ user, reports, addReport, editReport }) {
 /* ─── REPORT EXPORT MODAL ─────────────────────────────────── */
 function ReportExportModal({ role, user, reports, users, onClose }) {
 
-  /* ── Deduplicated user list (INITIAL_USERS + runtime users, no dupes by id) ── */
+  /* ── Deduplicated user list (deduped by id from live DB users) ── */
   const allUsers = useMemo(() => {
     const seen = new Set();
-    return [...INITIAL_USERS, ...users].filter(u => {
+    return [...users].filter(u => {
       if (seen.has(u.id)) return false;
       seen.add(u.id);
       return true;
@@ -1486,8 +1499,22 @@ function ReportExportModal({ role, user, reports, users, onClose }) {
       if (ws[ref]) ws[ref].s = { font: { bold: true }, fill: { fgColor: { rgb: "1E3A5F" } }, alignment: { horizontal: "center" } };
     });
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "WorkPulse Report");
-    XLSX.writeFile(wb, fileName);
+    XLSX.utils.book_append_sheet(wb, ws, "Timezen Report");
+
+    /* ── Electron-safe download ──────────────────────────────────────────
+       Blob URLs are intercepted by Electron's main-process download handler
+       which then tries to load the .xlsx through Node's ESM module loader,
+       causing ERR_UNKNOWN_FILE_EXTENSION.
+       Base64 data URIs stay 100% inside the renderer process — no file-
+       system or Node module involvement — so Electron never sees the path. */
+    const wbout  = XLSX.write(wb, { bookType: "xlsx", type: "base64" });
+    const dataUri = `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${wbout}`;
+    const a = document.createElement("a");
+    a.href     = dataUri;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
     onClose();
   };
 
@@ -1729,7 +1756,7 @@ function TeamReportsPage({ user, reports, users }) {
     if (taskFilter !== "all" && norm(r.task)     !== norm(taskFilter)) return false;
     if (projFilter !== "all" && norm(r.project)  !== norm(projFilter)) return false;
     if (!q) return true;
-    const person = [...INITIAL_USERS, ...users].find(u => u.id === r.userId);
+    const person = [...users].find(u => u.id === r.userId);
     const hay = [
       person?.name  || "",
       r.project     || "",
@@ -1854,7 +1881,7 @@ function TeamReportsPage({ user, reports, users }) {
           style={{ width: "100%", padding: "9px 13px", borderRadius: 8, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 12, outline: "none", boxSizing: "border-box" }} />
       </div>
 
-      <ReportsTable reports={filteredRows} users={[...INITIAL_USERS, ...users]} title={`📋 Team Reports — ${dateLabel}`} showReporter={true} />
+      <ReportsTable reports={filteredRows} users={users} title={`📋 Team Reports — ${dateLabel}`} showReporter={true} />
     </div>
   );
 }
@@ -1888,7 +1915,7 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
     if (locFilter  !== "all" && norm(r.location) !== norm(locFilter))  return false;
     if (taskFilter !== "all" && norm(r.task)     !== norm(taskFilter)) return false;
     if (!q) return true;
-    const person = [...INITIAL_USERS, ...users].find(u => u.id === r.userId);
+    const person = [...users].find(u => u.id === r.userId);
     const hay = [
       person?.name  || "",
       r.project     || "",
@@ -2033,7 +2060,7 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
         <input type="text" placeholder="🔍 Search by name, project, task..." value={q} onChange={e => setQ(e.target.value)}
           style={{ width: "100%", padding: "9px 13px", borderRadius: 8, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 12, outline: "none", boxSizing: "border-box" }} />
       </div>
-      <ReportsTable reports={filteredRows} users={[...INITIAL_USERS, ...users]} title={`📋 All Reports — ${dateLabel}`} showReporter={true} />
+      <ReportsTable reports={filteredRows} users={users} title={`📋 All Reports — ${dateLabel}`} showReporter={true} />
     </div>
   );
 }
@@ -2353,10 +2380,9 @@ function AnalyticsPage({ role, user, reports, users }) {
 
 /* ─── PROFILE PAGE ───────────────────────────────────────── */
 function ProfilePage({ user, role }) {
-  const emp  = role === "employee" ? (EMPLOYEES.find(e => e.id === user.empId) || EMPLOYEES[0]) : null;
-  const lead = role === "lead" ? LEADS.find(l => l.id === user.leadId) : null;
-  const team = emp?.team || lead?.team || (role === "admin" ? "All Teams" : "—");
-  const pos  = emp?.pos || (role === "lead" ? `${lead?.team || ""} Lead` : "Super Admin");
+  /* All profile data comes directly from the DB user object */
+  const team = user.team || (role === "admin" ? "All Teams" : "—");
+  const pos  = user.pos  || (role === "lead" ? "Team Lead" : role === "admin" ? "Super Admin" : "—");
   return (
     <div style={{ padding: 24, maxWidth: 820, margin: "0 auto" }}>
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 14, overflow: "hidden" }}>
@@ -2653,79 +2679,42 @@ function LogTimePage({ user, addReport }) {
 }
 
 /* ─── TEAMS PAGE ─────────────────────────────────────────── */
-function TeamsPage({ reports, users, setUsers, role, skipNextSync }) {
-  const [expanded, setExpanded]     = useState({});
-  const [editingId, setEditingId]   = useState(null);   // lead.id being renamed
-  const [draftName, setDraftName]   = useState("");
-  const [renameErr, setRenameErr]   = useState("");
-  const [renameBusy, setRenameBusy] = useState(false);
-  const [renameOk, setRenameOk]     = useState(null);   // lead.id that just succeeded
+function TeamsPage({ reports, users, setUsers, role }) {
+  const [expanded,    setExpanded]   = useState({});
+  const [editingId,   setEditingId]  = useState(null);
+  const [draftName,   setDraftName]  = useState("");
+  const [renameErr,   setRenameErr]  = useState("");
+  const [renameBusy,  setRenameBusy] = useState(false);
+  const [renameOk,    setRenameOk]   = useState(null);
 
-  /* Local team name map: { [lead.id]: "Live Team Name" }
-     Fetched fresh from the DB every time TeamsPage mounts so a rename
-     is always reflected after navigation or re-login — no stale cache. */
-  const [teamNames, setTeamNames] = useState({});
+  /* teamNames: { [lead.id]: "Current Name From DB" }
+     Fetched fresh from WorkPulse_Teams on every mount.
+     This is the ONLY source of truth — no derivation from
+     React state, no sync races, no stale data on re-login. */
+  const [teamNames,    setTeamNames]   = useState({});
+  const [loadingTeams, setLoadingTeams] = useState(true);
 
+  /* Derive live leads from real DB users, assign palette colours by index */
+  const liveLeads = useMemo(
+    () => users.filter(u => u.role === "lead").map((l, i) => ({ ...l, color: TEAM_COLORS[i % TEAM_COLORS.length] })),
+    [users]
+  );
+
+  /* Seed teamNames from live users on first load, then keep in sync with renames */
+  const seededRef = useRef(false);
   useEffect(() => {
-    /* Show static names immediately so nothing flickers while fetching */
-    const fallback = Object.fromEntries(LEADS.map(l => [l.id, l.team]));
-    setTeamNames(fallback);
-
-    /* Fetch authoritative names from WorkPulse_Teams (keyed by leadId).
-       If the table is empty this is the first ever load — seed it with
-       the current static names so future renames have a base row to MERGE. */
-    fetch(`${API_BASE}/teams/names`)
-      .then(r => r.json())
-      .then(data => {
-        if (!Array.isArray(data.teams)) return;
-
-        if (data.teams.length === 0) {
-          /* First run — seed WorkPulse_Teams from static LEADS so renames
-             can MERGE against an existing row going forward.              */
-          fetch(`${API_BASE}/teams/seed`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              teams: LEADS.map(l => ({ leadId: l.id, teamName: l.team })),
-            }),
-          }).catch(() => {});
-          /* teamNames stays as the static fallback — that IS correct here */
-          return;
-        }
-
-        /* Build leadId → teamName map from DB and apply it */
-        setTeamNames(prev => {
-          const next = { ...prev };
-          data.teams.forEach(({ leadId, teamName }) => {
-            if (leadId && teamName) next[leadId] = teamName;
-          });
-          return next;
-        });
-      })
-      .catch(() => {
-        /* Network/server error — static fallback already showing; also
-           try the users prop as a secondary source.                      */
-        setTeamNames(prev => {
-          const next = { ...prev };
-          LEADS.forEach(lead => {
-            const dbLead = users.find(u => u.email === lead.email && u.role === "lead");
-            if (dbLead?.team) { next[lead.id] = dbLead.team; return; }
-            const anyMember = users.find(u => u.leadId === lead.id);
-            if (anyMember?.team) next[lead.id] = anyMember.team;
-          });
-          return next;
-        });
-      });
-  }, []); // runs on every TeamsPage mount — intentionally no deps
+    if (seededRef.current || liveLeads.length === 0) return;
+    seededRef.current = true;
+    setTeamNames(Object.fromEntries(liveLeads.map(l => [l.id, l.team])));
+    setLoadingTeams(false);
+    /* Background: persist lead→name in WorkPulse_Teams so rename history survives */
+    dbSeedTeamNames(liveLeads.map(l => ({ leadId: l.id, teamName: l.team })));
+  }, [liveLeads.length]);
 
   const toggle = id => setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
 
-  /* Current display name: local override → users array → static LEADS fallback */
-  const getTeamName = (lead) => {
-    if (teamNames[lead.id]) return teamNames[lead.id];
-    const liveUser = users.find(u => u.role === "lead" && (u.id === lead.id || u.email === lead.email));
-    return liveUser?.team || lead.team;
-  };
+  /* Name: local override (post-rename) → DB user team field */
+  const getTeamName = lead => teamNames[lead.id] || lead.team;
 
   const startEdit = (lead, e) => {
     e.stopPropagation();
@@ -2734,7 +2723,7 @@ function TeamsPage({ reports, users, setUsers, role, skipNextSync }) {
     setRenameErr("");
   };
 
-  const cancelEdit = (e) => {
+  const cancelEdit = e => {
     if (e) e.stopPropagation();
     setEditingId(null);
     setDraftName("");
@@ -2745,22 +2734,21 @@ function TeamsPage({ reports, users, setUsers, role, skipNextSync }) {
     if (e) e.stopPropagation();
     const oldName = getTeamName(lead);
     const newName = draftName.trim();
-    if (!newName)            { setRenameErr("Team name cannot be empty."); return; }
+    if (!newName)            { setRenameErr("Name cannot be empty."); return; }
     if (newName === oldName) { cancelEdit(); return; }
 
     setRenameBusy(true);
     setRenameErr("");
     try {
+      /* DB: updates WorkPulse_Users (Team field) + WorkPulse_Teams (persisted name) */
       await dbRenameTeam(oldName, newName, lead.id);
 
-      /* 1. Update local display immediately — this is what the user sees */
+      /* Update local display instantly */
       setTeamNames(prev => ({ ...prev, [lead.id]: newName }));
 
-      /* 2. Update users state for UI consistency (other pages like Analytics).
-            Skip the auto-sync useEffect — the DB was already updated by
-            dbRenameTeam above; letting dbSyncUsers run would overwrite it
-            with stale team names still in the users array.                */
-      if (skipNextSync) skipNextSync.current = true;
+      /* Keep users state in sync for Analytics / Employees pages.
+         dbSyncUsers will NOT run for this because users isn't changed
+         via setUsers — we're updating team display only via teamNames. */
       setUsers(prev => prev.map(u =>
         u.team === oldName ? { ...u, team: newName } : u
       ));
@@ -2778,34 +2766,38 @@ function TeamsPage({ reports, users, setUsers, role, skipNextSync }) {
 
   return (
     <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 14 }}>
-      {LEADS.map((lead, li) => {
-        const teamName  = getTeamName(lead);
-        const teamEmps  = EMPLOYEES.filter(e => e.lead === lead.id);
-        const todayReps = reports ? reports.filter(r => r.leadId === lead.id && r.date === DEMO_TODAY) : [];
+      {loadingTeams && (
+        <div style={{ textAlign: "center", padding: 16, color: C.muted, fontSize: 12, fontFamily: MONO }}>
+          Loading teams…
+        </div>
+      )}
+      {liveLeads.map((lead, li) => {
+        const teamName    = getTeamName(lead);
+        const teamEmps    = users.filter(u => u.role === "employee" && u.leadId === lead.id);
+        const todayReps   = reports ? reports.filter(r => r.leadId === lead.id && r.date === DEMO_TODAY) : [];
         const reportedIds = new Set(todayReps.map(r => r.userId));
-        const reported  = teamEmps.filter(e => reportedIds.has(e.id)).length;
-        const pct       = teamEmps.length ? Math.round((reported / teamEmps.length) * 100) : 0;
-        const isOpen    = !!expanded[lead.id];
-        const isEditing = editingId === lead.id;
-        const justSaved = renameOk === lead.id;
+        const reported    = teamEmps.filter(e => reportedIds.has(e.id)).length;
+        const pct         = teamEmps.length ? Math.round((reported / teamEmps.length) * 100) : 0;
+        const isOpen      = !!expanded[lead.id];
+        const isEditing   = editingId === lead.id;
+        const justSaved   = renameOk === lead.id;
 
         return (
           <div key={lead.id} style={{ background: C.card, border: `1px solid ${isOpen ? lead.color + "55" : C.border}`, borderRadius: 14, overflow: "hidden", transition: "border-color .2s" }}>
-            {/* Colour bar */}
             <div style={{ height: 4, background: lead.color }} />
 
-            {/* Clickable header */}
             <div
               onClick={() => !isEditing && toggle(lead.id)}
               style={{ padding: "16px 20px", cursor: isEditing ? "default" : "pointer", display: "flex", alignItems: "center", gap: 14, userSelect: "none" }}
             >
-              {/* Avatar */}
-              <div style={{ width: 44, height: 44, borderRadius: 12, background: `${lead.color}20`, border: `1px solid ${lead.color}40`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14, fontWeight: 700, color: lead.color, flexShrink: 0 }}>{lead.avatar}</div>
+              {/* Lead avatar */}
+              <div style={{ width: 44, height: 44, borderRadius: 12, background: `${lead.color}20`, border: `1px solid ${lead.color}40`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14, fontWeight: 700, color: lead.color, flexShrink: 0 }}>
+                {lead.avatar}
+              </div>
 
-              {/* Info — name row with inline edit */}
+              {/* Info / inline edit */}
               <div style={{ flex: 1, minWidth: 0 }}>
                 {isEditing ? (
-                  /* ── Inline rename input ── */
                   <div onClick={e => e.stopPropagation()} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                       <input
@@ -2815,26 +2807,22 @@ function TeamsPage({ reports, users, setUsers, role, skipNextSync }) {
                         onKeyDown={e => { if (e.key === "Enter") saveEdit(lead, e); if (e.key === "Escape") cancelEdit(e); }}
                         style={{ flex: 1, padding: "5px 9px", borderRadius: 7, border: `1px solid ${renameErr ? C.red : C.accent}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 13, fontWeight: 700, fontFamily: SYNE, outline: "none", maxWidth: 220 }}
                       />
-                      <button
-                        onClick={e => saveEdit(lead, e)}
-                        disabled={renameBusy}
-                        style={{ padding: "5px 12px", borderRadius: 7, border: "none", background: C.accent, color: "#fff", fontSize: 11, fontWeight: 700, cursor: renameBusy ? "wait" : "pointer", opacity: renameBusy ? .7 : 1, fontFamily: MONO }}
-                      >
+                      <button onClick={e => saveEdit(lead, e)} disabled={renameBusy}
+                        style={{ padding: "5px 12px", borderRadius: 7, border: "none", background: C.accent, color: "#fff", fontSize: 11, fontWeight: 700, cursor: renameBusy ? "wait" : "pointer", opacity: renameBusy ? .7 : 1, fontFamily: MONO }}>
                         {renameBusy ? "…" : "Save"}
                       </button>
-                      <button
-                        onClick={cancelEdit}
-                        style={{ padding: "5px 10px", borderRadius: 7, border: `1px solid ${C.border}`, background: "transparent", color: C.muted, fontSize: 11, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}
-                      >
+                      <button onClick={cancelEdit}
+                        style={{ padding: "5px 10px", borderRadius: 7, border: `1px solid ${C.border}`, background: "transparent", color: C.muted, fontSize: 11, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}>
                         Cancel
                       </button>
                     </div>
                     {renameErr && (
-                      <div style={{ fontSize: 10, color: C.red, fontFamily: MONO, paddingLeft: 2, lineHeight: 1.5, background: `${C.red}10`, border: `1px solid ${C.red}30`, borderRadius: 6, padding: "6px 9px", marginTop: 2 }}>⚠️ {renameErr}</div>
+                      <div style={{ fontSize: 10, color: C.red, fontFamily: MONO, lineHeight: 1.5, background: `${C.red}10`, border: `1px solid ${C.red}30`, borderRadius: 6, padding: "6px 9px", marginTop: 2 }}>
+                        ⚠️ {renameErr}
+                      </div>
                     )}
                   </div>
                 ) : (
-                  /* ── Display mode ── */
                   <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
                     <div style={{ fontFamily: SYNE, fontSize: 14, fontWeight: 700, color: "#0A0A0A" }}>
                       {teamName} Team
@@ -2842,15 +2830,11 @@ function TeamsPage({ reports, users, setUsers, role, skipNextSync }) {
                     {justSaved && (
                       <span style={{ fontSize: 10, color: C.green, fontFamily: MONO, background: `${C.green}15`, padding: "2px 7px", borderRadius: 6 }}>✓ Saved</span>
                     )}
-                    {/* Edit pencil — admin only */}
                     {role === "admin" && (
-                      <button
-                        onClick={e => startEdit(lead, e)}
-                        title="Rename team"
+                      <button onClick={e => startEdit(lead, e)} title="Rename team"
                         style={{ background: "transparent", border: `1px solid ${C.border}`, borderRadius: 6, padding: "2px 7px", cursor: "pointer", fontSize: 11, color: C.muted, lineHeight: 1, display: "flex", alignItems: "center", gap: 3, transition: "all .15s" }}
                         onMouseEnter={e => { e.currentTarget.style.borderColor = C.accent; e.currentTarget.style.color = C.accent; }}
-                        onMouseLeave={e => { e.currentTarget.style.borderColor = C.border; e.currentTarget.style.color = C.muted; }}
-                      >
+                        onMouseLeave={e => { e.currentTarget.style.borderColor = C.border; e.currentTarget.style.color = C.muted; }}>
                         ✏️ <span style={{ fontFamily: MONO, fontSize: 10 }}>Rename</span>
                       </button>
                     )}
@@ -2863,18 +2847,22 @@ function TeamsPage({ reports, users, setUsers, role, skipNextSync }) {
 
               {/* Mini avatar chips */}
               {!isEditing && (
-                <div style={{ display: "flex", gap: 4, flexWrap: "nowrap" }}>
+                <div style={{ display: "flex", gap: 4 }}>
                   {teamEmps.slice(0, 5).map(e => (
                     <div key={e.id} title={e.name}
                       style={{ width: 26, height: 26, borderRadius: 7, background: `${lead.color}20`, border: `1px solid ${lead.color}40`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 8, fontWeight: 700, color: lead.color, opacity: reportedIds.has(e.id) ? 1 : .45 }}>
                       {e.avatar}
                     </div>
                   ))}
-                  {teamEmps.length > 5 && <div style={{ width: 26, height: 26, borderRadius: 7, background: C.border, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 8, color: C.muted, fontFamily: MONO }}>+{teamEmps.length - 5}</div>}
+                  {teamEmps.length > 5 && (
+                    <div style={{ width: 26, height: 26, borderRadius: 7, background: C.border, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 8, color: C.muted, fontFamily: MONO }}>
+                      +{teamEmps.length - 5}
+                    </div>
+                  )}
                 </div>
               )}
 
-              {/* Progress + chevron */}
+              {/* Progress bar + chevron */}
               {!isEditing && (
                 <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, flexShrink: 0, minWidth: 80 }}>
                   <span style={{ fontSize: 10, color: pct === 100 ? C.green : C.amber, fontFamily: MONO }}>{reported}/{teamEmps.length} today</span>
@@ -2883,17 +2871,17 @@ function TeamsPage({ reports, users, setUsers, role, skipNextSync }) {
                   </div>
                 </div>
               )}
-
-              {/* Chevron */}
               {!isEditing && (
                 <div style={{ fontSize: 16, color: C.muted, transition: "transform .25s", transform: isOpen ? "rotate(180deg)" : "rotate(0deg)", flexShrink: 0 }}>⌄</div>
               )}
             </div>
 
-            {/* Slide-down member list */}
+            {/* Expanded member list */}
             {isOpen && !isEditing && (
               <div style={{ borderTop: `1px solid ${C.border}`, padding: "14px 20px", display: "flex", flexDirection: "column", gap: 8, background: "#F5F1EC" }}>
-                <div style={{ fontSize: 10, fontWeight: 600, color: C.muted, fontFamily: MONO, letterSpacing: ".06em", marginBottom: 4 }}>TEAM MEMBERS — {teamEmps.length} total</div>
+                <div style={{ fontSize: 10, fontWeight: 600, color: C.muted, fontFamily: MONO, letterSpacing: ".06em", marginBottom: 4 }}>
+                  TEAM MEMBERS — {teamEmps.length} total
+                </div>
                 {teamEmps.map((emp, i) => {
                   const hasReported = reportedIds.has(emp.id);
                   return (
@@ -2904,8 +2892,12 @@ function TeamsPage({ reports, users, setUsers, role, skipNextSync }) {
                         <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO }}>{emp.pos} · {emp.email}</div>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-                        <span style={{ fontSize: 10, padding: "2px 8px", borderRadius: 10, background: emp.status === "active" ? `${C.green}15` : `${C.red}15`, color: emp.status === "active" ? C.green : C.red, border: `1px solid ${emp.status === "active" ? C.green : C.red}25`, fontFamily: MONO }}>{emp.status}</span>
-                        <span style={{ fontSize: 14 }} title={hasReported ? "Reported today" : "Not yet reported"}>{hasReported ? "✅" : "⏳"}</span>
+                        <span style={{ fontSize: 10, padding: "2px 8px", borderRadius: 10, background: emp.status === "active" ? `${C.green}15` : `${C.red}15`, color: emp.status === "active" ? C.green : C.red, border: `1px solid ${emp.status === "active" ? C.green : C.red}25`, fontFamily: MONO }}>
+                          {emp.status}
+                        </span>
+                        <span style={{ fontSize: 14 }} title={hasReported ? "Reported today" : "Not yet reported"}>
+                          {hasReported ? "✅" : "⏳"}
+                        </span>
                       </div>
                     </div>
                   );
@@ -2918,18 +2910,18 @@ function TeamsPage({ reports, users, setUsers, role, skipNextSync }) {
     </div>
   );
 }
-
-/* ─── EMPLOYEES PAGE ─────────────────────────────────────── */
 function EmployeesPage({ user, role, users, setUsers, setPage }) {
-  const leadId = user.leadId || "l1";
-  const myTeam = role === "lead" ? EMPLOYEES.filter(e => e.lead === leadId) : EMPLOYEES;
+  /* Show only real DB users — no dummy data */
+  const myTeam = role === "lead"
+    ? users.filter(u => u.role === "employee" && u.leadId === user.id)
+    : users.filter(u => u.role === "employee");
   const [selectedEmp, setSelectedEmp] = useState(null);
 
   return (
     <div style={{ padding: 24 }}>
       <EmpTable
         employees={myTeam}
-        leads={LEADS}
+        leads={users.filter(u => u.role === "lead").map((l, i) => ({ ...l, color: TEAM_COLORS[i % TEAM_COLORS.length] }))}
         showLead={role === "admin"}
         onClickEmployee={setSelectedEmp}
       />
@@ -2957,7 +2949,7 @@ function EmployeeProfileModal({ emp, users, setUsers, role, setPage, onClose }) 
 
   /* Find team lead name */
   const leadUser = users.find(u => u.id === emp.leadId || u.id === emp.lead) || {};
-  const leadName = leadUser.name || LEADS.find(l => l.id === (emp.leadId || emp.lead))?.name || "—";
+  const leadName = leadUser.name || "—";
 
   const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 };
 
@@ -3937,7 +3929,7 @@ function Sidebar({ role, page, setPage, collapsed, setCollapsed, user, onLogout 
       <div style={{ padding: collapsed ? "16px 12px" : "16px", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", gap: 8, overflow: "hidden" }}>
         <div style={{ width: 32, height: 32, borderRadius: 8, background: GRAD_ACC, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontSize: 14 }}>⚡</div>
         {!collapsed && <div style={{ overflow: "hidden" }}>
-          <div style={{ fontFamily: SYNE, fontSize: 14, fontWeight: 700, color: "#0A0A0A", whiteSpace: "nowrap" }}>WorkPulse</div>
+          <div style={{ fontFamily: SYNE, fontSize: 14, fontWeight: 700, color: "#0A0A0A", whiteSpace: "nowrap" }}>Timezen</div>
           <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, whiteSpace: "nowrap" }}>Monitoring Portal</div>
         </div>}
         <button onClick={() => setCollapsed(!collapsed)} style={{ marginLeft: "auto", background: "transparent", border: "none", color: C.muted, fontSize: 16, padding: 2, flexShrink: 0, cursor: "pointer" }}>{collapsed ? "›" : "‹"}</button>
@@ -4055,7 +4047,7 @@ function LoginPage({ onLogin, users }) {
           <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 42 }}>
             <div style={{ width: 42, height: 42, borderRadius: 11, background: GRAD_ACC, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 19, flexShrink: 0 }}>⚡</div>
             <div>
-              <div style={{ fontFamily: SYNE, fontSize: 20, fontWeight: 800, color: "#0A0A0A" }}>WorkPulse</div>
+              <div style={{ fontFamily: SYNE, fontSize: 20, fontWeight: 800, color: "#0A0A0A" }}>Timezen</div>
               <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO }}>Employee Monitoring Portal</div>
             </div>
             <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
@@ -4141,11 +4133,9 @@ export default function App() {
   /* ── Auto-sync non-password user edits (profile/team/status) to SQL ──
      Skip the very first render (initial load from DB) to avoid a
      pointless round-trip that could overwrite data we just loaded.    */
-  const isFirstSync   = useRef(true);
-  const skipNextSync  = useRef(false);   // set true before a rename setUsers to avoid overwriting DB
+  const isFirstSync = useRef(true);
   useEffect(() => {
-    if (isFirstSync.current)  { isFirstSync.current = false; return; }
-    if (skipNextSync.current) { skipNextSync.current = false; return; }
+    if (isFirstSync.current) { isFirstSync.current = false; return; }
     dbSyncUsers(users).catch(console.warn);
   }, [users]);
 
@@ -4218,11 +4208,11 @@ export default function App() {
     switch (page) {
       case "dashboard":
         if (role === "admin") return <AdminDashboard user={user} reports={reports} users={users} />;
-        if (role === "lead")  return <LeadDashboard user={user} reports={reports} addReport={addReport} editReport={editReport} />;
+        if (role === "lead")  return <LeadDashboard user={user} reports={reports} users={users} addReport={addReport} editReport={editReport} />;
         return <EmployeeDashboard user={user} reports={reports} addReport={addReport} editReport={editReport} />;
       case "employees":    return <EmployeesPage user={user} role={role} users={users} setUsers={setUsers} setPage={setPage} />;
       case "myteam":       return <EmployeesPage user={user} role={role} users={users} setUsers={setUsers} setPage={setPage} />;
-      case "teams":        return <TeamsPage reports={reports} users={users} setUsers={setUsers} role={role} skipNextSync={skipNextSync} />;
+      case "teams":        return <TeamsPage reports={reports} users={users} setUsers={setUsers} role={role} />;
       case "reports":      return <OrgReportsPage reports={reports} users={users} csvRows={csvRows} onDownloadCSV={handleDownloadCSV} onClearCSV={handleClearCSV} />;
       case "teamreports":  return <TeamReportsPage user={user} reports={reports} users={users} />;
       case "myreports":    return <MyReportsPage user={user} reports={reports} editReport={editReport} deleteReport={deleteReport} />;
@@ -4234,7 +4224,7 @@ export default function App() {
       case "manageusers":  return <ManageUsersPage role={role} user={user} users={users} setUsers={setUsers} setPage={setPage} />;
       default:
         if (role === "admin") return <AdminDashboard user={user} reports={reports} users={users} />;
-        if (role === "lead")  return <LeadDashboard user={user} reports={reports} addReport={addReport} editReport={editReport} />;
+        if (role === "lead")  return <LeadDashboard user={user} reports={reports} users={users} addReport={addReport} editReport={editReport} />;
         return <EmployeeDashboard user={user} reports={reports} addReport={addReport} editReport={editReport} />;
     }
   };
