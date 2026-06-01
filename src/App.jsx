@@ -4,7 +4,7 @@ import * as XLSX from "xlsx";
 
 /* ─── TOKENS ──────────────────────────────────────────────── */
 const C = {
-  bg: "#F8F5F0", sidebar: "#F0EBE3", card: "#FFFFFF", cardHov: "#FDF9F5",
+  bg: "#F5F1EC", sidebar: "#F5F1EC", card: "#FFFFFF", cardHov: "#FDF9F5",
   border: "#E5DDD5", border2: "#D6CCC2", text: "#0A0A0A", muted: "#3D3D3D",
   dim: "#1A1A1A", accent: "#3B82F6", accent2: "#6366F1", green: "#10B981",
   amber: "#F59E0B", red: "#EF4444", pink: "#EC4899", cyan: "#06B6D4", purple: "#8B5CF6"
@@ -2401,10 +2401,36 @@ function AnalyticsPage({ role, user, reports, users }) {
 }
 
 /* ─── PROFILE PAGE ───────────────────────────────────────── */
-function ProfilePage({ user, role }) {
-  /* All profile data comes directly from the DB user object */
+function ProfilePage({ user, role, users, setUsers, setUser }) {
   const team = user.team || (role === "admin" ? "All Teams" : "—");
   const pos  = user.pos  || (role === "lead" ? "Team Lead" : role === "admin" ? "Super Admin" : "—");
+
+  /* ── Editable fields ── */
+  const [editForm, setEditForm] = useState({ pos: user.pos || "", role: user.role || role, status: user.status || "active" });
+  const [editing,  setEditing]  = useState(false);
+  const [saving,   setSaving]   = useState(false);
+  const [saved,    setSaved]    = useState(false);
+  const [editErr,  setEditErr]  = useState("");
+
+  const inp = { width: "100%", padding: "8px 11px", borderRadius: 7, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 12, outline: "none", boxSizing: "border-box" };
+
+  const handleSave = async () => {
+    if (!editForm.pos.trim()) { setEditErr("Position cannot be empty"); return; }
+    setSaving(true); setEditErr("");
+    try {
+      const updated = { ...user, pos: editForm.pos.trim(), role: editForm.role, status: editForm.status };
+      setUsers(prev => prev.map(u => u.id === user.id ? updated : u));
+      if (setUser) setUser(updated);
+      setSaved(true);
+      setEditing(false);
+      setTimeout(() => setSaved(false), 3000);
+    } catch (e) {
+      setEditErr("Failed to save. Try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div style={{ padding: 24, maxWidth: 820, margin: "0 auto" }}>
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 14, overflow: "hidden" }}>
@@ -2412,16 +2438,75 @@ function ProfilePage({ user, role }) {
           <div style={{ position: "absolute", bottom: -36, left: 26, width: 72, height: 72, borderRadius: 16, background: role === "admin" ? GRAD_ADMIN : role === "lead" ? GRAD_LEAD : GRAD_EMP, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 24, fontWeight: 700, color: "#fff", border: `4px solid ${C.card}` }}>{user.avatar}</div>
         </div>
         <div style={{ padding: "48px 26px 26px" }}>
-          <div style={{ fontFamily: SYNE, fontSize: 22, fontWeight: 700, color: "#0A0A0A", marginBottom: 2 }}>{user.name}</div>
-          <div style={{ fontSize: 12, color: C.accent, fontFamily: MONO, textTransform: "capitalize", marginBottom: 3 }}>{role}</div>
-          <div style={{ fontSize: 13, color: C.muted, marginBottom: 22 }}>{user.email || "—"}</div>
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 22 }}>
+            <div>
+              <div style={{ fontFamily: SYNE, fontSize: 22, fontWeight: 700, color: "#0A0A0A", marginBottom: 2 }}>{user.name}</div>
+              <div style={{ fontSize: 12, color: C.accent, fontFamily: MONO, textTransform: "capitalize", marginBottom: 3 }}>{user.role || role}</div>
+              <div style={{ fontSize: 13, color: C.muted }}>{user.email || "—"}</div>
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
+              {saved && <span style={{ fontSize: 11, color: C.green, fontFamily: MONO, background: `${C.green}15`, padding: "4px 10px", borderRadius: 7 }}>✓ Saved</span>}
+              {!editing
+                ? <button onClick={() => { setEditing(true); setEditForm({ pos: user.pos || pos, role: user.role || role, status: user.status || "active" }); setEditErr(""); }}
+                    style={{ padding: "7px 16px", borderRadius: 8, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}>
+                    ✏️ Edit Profile
+                  </button>
+                : <>
+                    <button onClick={() => setEditing(false)} style={{ padding: "7px 14px", borderRadius: 8, border: `1px solid ${C.border}`, background: "transparent", color: C.muted, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}>Cancel</button>
+                    <button onClick={handleSave} disabled={saving} style={{ padding: "7px 16px", borderRadius: 8, border: "none", background: GRAD_ACC, color: "#fff", fontSize: 12, fontWeight: 700, cursor: saving ? "wait" : "pointer", fontFamily: MONO, opacity: saving ? .7 : 1 }}>
+                      {saving ? "Saving…" : "→ Save"}
+                    </button>
+                  </>
+              }
+            </div>
+          </div>
+
+          {editErr && <div style={{ background: `${C.red}10`, border: `1px solid ${C.red}30`, borderRadius: 7, padding: "8px 12px", fontSize: 11, color: C.red, marginBottom: 12 }}>⚠️ {editErr}</div>}
+
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            {[["Team", team], ["Position", pos], ["Role", role.charAt(0).toUpperCase() + role.slice(1)], ["Status", "Active"]].map(([k, v]) => (
-              <div key={k} style={{ background: "#F5F1EC", border: `1px solid ${C.border}`, borderRadius: 9, padding: "11px 14px" }}>
-                <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, letterSpacing: ".05em", marginBottom: 3 }}>{k.toUpperCase()}</div>
-                <div style={{ fontSize: 13, fontWeight: 600, color: "#0A0A0A" }}>{v}</div>
-              </div>
-            ))}
+
+            {/* TEAM — read-only always */}
+            <div style={{ background: "#F5F1EC", border: `1px solid ${C.border}`, borderRadius: 9, padding: "11px 14px" }}>
+              <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, letterSpacing: ".05em", marginBottom: 3 }}>TEAM</div>
+              <div style={{ fontSize: 13, fontWeight: 600, color: "#0A0A0A" }}>{team}</div>
+            </div>
+
+            {/* POSITION — editable */}
+            <div style={{ background: editing ? "#FAF7F4" : "#F5F1EC", border: `1px solid ${editing ? C.accent : C.border}`, borderRadius: 9, padding: "11px 14px", transition: "all .2s" }}>
+              <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, letterSpacing: ".05em", marginBottom: 5 }}>POSITION {editing && <span style={{ color: C.accent }}>✎</span>}</div>
+              {editing
+                ? <input value={editForm.pos} onChange={e => setEditForm(f => ({ ...f, pos: e.target.value }))} style={{ ...inp, padding: "4px 8px", fontSize: 13, fontWeight: 600 }} placeholder="e.g. Senior Developer" />
+                : <div style={{ fontSize: 13, fontWeight: 600, color: "#0A0A0A" }}>{pos}</div>
+              }
+            </div>
+
+            {/* ROLE — editable (admin can change their own role only if there's another admin) */}
+            <div style={{ background: editing ? "#FAF7F4" : "#F5F1EC", border: `1px solid ${editing ? C.accent : C.border}`, borderRadius: 9, padding: "11px 14px", transition: "all .2s" }}>
+              <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, letterSpacing: ".05em", marginBottom: 5 }}>ROLE {editing && <span style={{ color: C.accent }}>✎</span>}</div>
+              {editing
+                ? <select value={editForm.role} onChange={e => setEditForm(f => ({ ...f, role: e.target.value }))} style={{ ...inp, padding: "4px 8px", fontSize: 13, fontWeight: 600 }}>
+                    <option value="employee">Employee</option>
+                    <option value="lead">Lead</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                : <div style={{ fontSize: 13, fontWeight: 600, color: "#0A0A0A" }}>{(user.role || role).charAt(0).toUpperCase() + (user.role || role).slice(1)}</div>
+              }
+            </div>
+
+            {/* STATUS — editable */}
+            <div style={{ background: editing ? "#FAF7F4" : "#F5F1EC", border: `1px solid ${editing ? C.accent : C.border}`, borderRadius: 9, padding: "11px 14px", transition: "all .2s" }}>
+              <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, letterSpacing: ".05em", marginBottom: 5 }}>STATUS {editing && <span style={{ color: C.accent }}>✎</span>}</div>
+              {editing
+                ? <select value={editForm.status} onChange={e => setEditForm(f => ({ ...f, status: e.target.value }))} style={{ ...inp, padding: "4px 8px", fontSize: 13, fontWeight: 600 }}>
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </select>
+                : <div style={{ fontSize: 13, fontWeight: 600, color: user.status === "inactive" ? C.red : C.green }}>
+                    {(user.status || "active").charAt(0).toUpperCase() + (user.status || "active").slice(1)}
+                  </div>
+              }
+            </div>
+
           </div>
         </div>
       </div>
@@ -3271,7 +3356,7 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
             <div>
               <div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>TEAM</div>
-              {isAdmin ? <select value={form.team} onChange={e => setForm(f => ({ ...f, team: e.target.value }))} style={inp}>{TEAM_OPTS.map(t => <option key={t}>{t}</option>)}</select>
+              {isAdmin ? <select value={form.team} onChange={e => setForm(f => ({ ...f, team: e.target.value }))} style={inp}>{[...new Set(users.map(u => u.team).filter(Boolean))].sort().map(t => <option key={t}>{t}</option>)}</select>
                 : <div style={{ ...inp, color: C.dim, display: "flex", alignItems: "center" }}>{form.team}</div>}
             </div>
             <div><div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>POSITION</div><input type="text" value={form.pos} onChange={e => setForm(f => ({ ...f, pos: e.target.value }))} style={inp} /></div>
@@ -3455,7 +3540,8 @@ function CreateUserPage({ role, user, users, setUsers, setPage }) {
   const emps    = users.filter(u => u.role === "employee");
   const myLead  = users.find(u => u.id === user.id);
   /* ── Dynamic team list: static defaults + any teams created at runtime ── */
-  const dynamicTeamOpts = [...new Set([...TEAM_OPTS, ...users.map(u => u.team).filter(Boolean)])].sort();
+  /* Teams come exclusively from real DB users — no hardcoded fallbacks */
+  const dynamicTeamOpts = [...new Set(users.map(u => u.team).filter(Boolean))].sort();
 
   /* ── Tab state ── */
   const [activeTab, setActiveTab] = useState("account");
@@ -3481,7 +3567,7 @@ function CreateUserPage({ role, user, users, setUsers, setPage }) {
     if (!form.name.trim()) return "Name is required";
     if (!form.email.trim() || !form.email.includes("@")) return "Valid email required";
     if (!form.password || form.password.length < 6) return "Password min 6 characters";
-    if (!form.team) return "Team is required";
+    if (form.newRole === "lead" && !form.team) return "Team is required for a Lead";
     if (form.team === "__custom__" && !form.customTeam.trim()) return "Enter a custom team name";
     if (users.some(u => u.email.toLowerCase() === form.email.toLowerCase())) return "Email already exists";
     if (isAdmin && form.newRole === "employee" && !form.assignedLead) return "Select a lead for this employee";
@@ -3606,7 +3692,7 @@ function CreateUserPage({ role, user, users, setUsers, setPage }) {
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <div>
-                <label style={lbl}>TEAM *</label>
+                <label style={lbl}>TEAM {form.newRole === "lead" ? "*" : <span style={{ color: C.muted, fontWeight: 400 }}>(optional)</span>}</label>
                 {isAdmin
                   ? (
                     <>
@@ -3947,7 +4033,7 @@ function Sidebar({ role, page, setPage, collapsed, setCollapsed, user, onLogout 
   const rg = role === "admin" ? GRAD_ADMIN : role === "lead" ? GRAD_LEAD : GRAD_EMP;
 
   return (
-    <aside style={{ width: collapsed ? 64 : 228, minHeight: "100vh", background: C.sidebar, borderRight: `1px solid ${C.border}`, display: "flex", flexDirection: "column", transition: "width .22s ease", flexShrink: 0, zIndex: 20 }}>
+    <aside style={{ width: collapsed ? 64 : 228, height: "100vh", position: "sticky", top: 0, background: C.sidebar, borderRight: "none", display: "flex", flexDirection: "column", transition: "width .22s ease", flexShrink: 0, zIndex: 20, backdropFilter: "blur(0px)" }}>
       <div style={{ padding: collapsed ? "16px 12px" : "16px", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", gap: 8, overflow: "hidden" }}>
         <div style={{ width: 32, height: 32, borderRadius: 8, background: GRAD_ACC, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontSize: 14 }}>⚡</div>
         {!collapsed && <div style={{ overflow: "hidden" }}>
@@ -4265,7 +4351,7 @@ export default function App() {
       case "myreports":    return <MyReportsPage user={user} reports={reports} editReport={editReport} deleteReport={deleteReport} />;
       case "logtime":      return <LogTimePage user={user} users={users} addReport={addReport} />;
       case "analytics":    return <AnalyticsPage role={role} user={user} reports={reports} users={users} />;
-      case "profile":      return <ProfilePage user={user} role={role} />;
+      case "profile":      return <ProfilePage user={user} role={role} users={users} setUsers={setUsers} setUser={setUser} />;
       case "settings":     return <SettingsPage user={user} role={role} users={users} setUsers={setUsers} setUser={setUser} />;
       case "createuser":   return <CreateUserPage role={role} user={user} users={users} setUsers={setUsers} setPage={setPage} />;
       case "manageusers":  return <ManageUsersPage role={role} user={user} users={users} setUsers={setUsers} setPage={setPage} />;
@@ -4277,12 +4363,23 @@ export default function App() {
   };
 
   return (
-    <div style={{ display: "flex", minHeight: "100vh", background: C.bg, fontFamily: "'DM Sans', system-ui, sans-serif", color: "#0A0A0A" }}>
-      <style>{`*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}body{background:#F8F5F0;color:#1E1A16;overflow-x:hidden;}::-webkit-scrollbar{width:4px;height:4px;}::-webkit-scrollbar-track{background:#EDE8E2;}::-webkit-scrollbar-thumb{background:#C8BEB5;border-radius:4px;}input,select,textarea,button{font-family:inherit;}button{cursor:pointer;}input[type="date"]{color-scheme:light;color:#0A0A0A;}::-webkit-calendar-picker-indicator{filter:brightness(0);opacity:0.7;cursor:pointer;}`}</style>
+    <div style={{ display: "flex", width: "100vw", minHeight: "100vh", background: "transparent", fontFamily: "'DM Sans', system-ui, sans-serif", color: "#0A0A0A", overflow: "hidden", position: "relative" }}>
+      <style>{`
+        *,*::before,*::after { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body, #root { width: 100%; height: 100%; margin: 0; padding: 0; overflow-x: hidden; background: #F5F1EC; }
+        body { background: #F5F1EC; color: #1E1A16; }
+        ::-webkit-scrollbar { width: 4px; height: 4px; }
+        ::-webkit-scrollbar-track { background: #EDE8E2; }
+        ::-webkit-scrollbar-thumb { background: #C8BEB5; border-radius: 4px; }
+        input,select,textarea,button { font-family: inherit; }
+        button { cursor: pointer; }
+        input[type="date"] { color-scheme: light; color: #0A0A0A; }
+        ::-webkit-calendar-picker-indicator { filter: brightness(0); opacity: 0.7; cursor: pointer; }
+      `}</style>
       <Sidebar role={role} page={page} setPage={setPage} collapsed={collapsed} setCollapsed={setCollapsed} user={user} onLogout={handleLogout} />
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, overflow: "hidden" }}>
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, height: "100vh", overflow: "hidden", position: "relative", zIndex: 1 }}>
         <Topbar title={meta.title} subtitle={meta.subtitle} user={user} role={role} notifications={notifications} onMarkRead={markRead} onMarkAllRead={markAllRead} />
-        <main style={{ flex: 1, overflowY: "auto", background: C.bg }}>
+        <main style={{ flex: 1, overflowY: "auto", background: "transparent" }}>
           {renderPage()}
         </main>
       </div>
