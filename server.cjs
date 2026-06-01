@@ -17,7 +17,7 @@ app.use(express.json({ limit: "5mb" }));
 const DB_CONFIG = {
   user:     "PyAiapp",      // SQL Server login
   password: "Aiuser123",      // SQL Server password
-  server:   "192.168.7.14",       // e.g. "localhost" | "SERVER\\INSTANCE"
+  server:   "SERVER_IP",       // e.g. "localhost" | "SERVER\\INSTANCE"
   database: "AIDB",            // must exist in advance
   port:     1433,
   options: {
