@@ -70,9 +70,7 @@ const INITIAL_USERS = [];  // kept so useState(INITIAL_USERS) compiles without c
     • WorkPulse_TimeLog  — every Log Time submission
     • WorkPulse_Users    — all user accounts (auto-synced)
 */
-const API_BASE = import.meta.env.VITE_API_URL;
-
-console.log(API_BASE); // http://localhost:6011/api
+const API_BASE = "http://localhost:6011/api";
 
 /* ─── TIMELOG API ──────────────────────────────────────────── */
 
@@ -374,6 +372,14 @@ const fmtMins = (mins) => {
   if (r === 0) return `${h}h`;
   return `${h}h ${r}m`;
 };
+
+/* Allowed corporate email domains */
+const ALLOWED_DOMAINS = ["@vaibhavglobal.com", "@vglgroup.com"];
+const isValidCorpEmail = (email) => {
+  const e = (email || "").trim().toLowerCase();
+  return ALLOWED_DOMAINS.some(d => e.endsWith(d));
+};
+const DOMAIN_ERR = `Email must end with ${ALLOWED_DOMAINS.join(" or ")}`;
 const getInitials = n => n.trim().split(/\s+/).map(w => w[0]).join("").toUpperCase().slice(0, 2);
 
 function filterByDate(reports, filter, customFrom, customTo) {
@@ -935,6 +941,13 @@ function AdminDashboard({ user, reports, users }) {
   const reportedEmpCount = allEmployees.filter(e => todayReporterIds.has(e.id)).length;
   const totalMinsToday = todayReports.reduce((s, r) => s + r.minutes, 0);
 
+  /* ── Lead report status tracker ── */
+  const [leadTrackerDate, setLeadTrackerDate] = useState(DEMO_TODAY);
+  const allLeads         = users.filter(u => u.role === "lead");
+  const leadTrackerReps  = reports.filter(r => r.date === leadTrackerDate && allLeads.some(l => l.id === r.userId));
+  const leadSubmittedIds = new Set(leadTrackerReps.map(r => r.userId));
+  const leadTrackerLabel = leadTrackerDate === DEMO_TODAY ? "Today" : leadTrackerDate;
+
   /* ── Dynamic current Mon-Sun week dates ── */
   const weekStart = new Date(_today);
   const dow = _today.getDay(); // 0=Sun..6=Sat
@@ -1003,6 +1016,19 @@ function AdminDashboard({ user, reports, users }) {
             <div style={{ color: C.muted, fontSize: 12, fontFamily: MONO, padding: 20 }}>No leads found.</div>
           )}
         </div>
+      </div>
+
+      {/* ── Leads Report Status tracker ── */}
+      <div>
+        <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A", marginBottom: 12 }}>👔 Leads Report Status</div>
+        <MissingTracker
+          emps={allLeads.map(l => ({ ...l, pos: l.pos || "Team Lead" }))}
+          submitted={leadSubmittedIds}
+          dateLabel={leadTrackerLabel}
+          trackerDate={leadTrackerDate}
+          setTrackerDate={setLeadTrackerDate}
+          trackerReports={leadTrackerReps}
+        />
       </div>
 
       <ReportsTable reports={todayReports} users={users} title="📋 Today's Submissions" showReporter={true} />
@@ -1922,6 +1948,7 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
   const [taskFilter, setTaskFilter]  = useState("all");
   const [q, setQ] = useState("");
   const [showExport, setShowExport] = useState(false);
+  const [leadTrackerDate, setLeadTrackerDate] = useState(DEMO_TODAY);
 
   /* Normalise a field value for comparison: trim + lowercase */
   const norm = v => (v ? String(v).trim().toLowerCase() : "");
@@ -1956,6 +1983,13 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
   const allEmps         = users.filter(u => u.role === "employee");
   const reporterIds     = new Set(filteredRows.map(r => r.userId));
   const missingCount    = allEmps.filter(e => !reporterIds.has(e.id)).length;
+
+  /* ── Leads report tracker (separate date, independent of filters) ── */
+  const allLeads         = users.filter(u => u.role === "lead");
+  const leadTrackerReps  = reports.filter(r => r.date === leadTrackerDate && allLeads.some(l => l.id === r.userId));
+  const leadSubmittedIds = new Set(leadTrackerReps.map(r => r.userId));
+  const leadTrackerLabel = leadTrackerDate === DEMO_TODAY ? "Today" : leadTrackerDate;
+
   const dateLabel       = filter === "today" ? "Today" : filter === "week" ? "This Week" : filter === "month" ? "This Month" : filter === "custom" && customFrom ? (customTo ? `${customFrom} → ${customTo}` : `From ${customFrom}`) : "All Time";
 
   /* Users available for the user filter (scoped by lead selection) */
@@ -2078,6 +2112,19 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
             </div>
           ))}
         </div>
+      </div>
+
+      {/* ── Leads Report Status tracker ── */}
+      <div>
+        <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A", marginBottom: 12 }}>👔 Leads Report Status</div>
+        <MissingTracker
+          emps={allLeads.map(l => ({ ...l, pos: l.pos || "Team Lead" }))}
+          submitted={leadSubmittedIds}
+          dateLabel={leadTrackerLabel}
+          trackerDate={leadTrackerDate}
+          setTrackerDate={setLeadTrackerDate}
+          trackerReports={leadTrackerReps}
+        />
       </div>
 
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: "12px 18px" }}>
@@ -2546,6 +2593,7 @@ function SettingsPage({ user, role, users, setUsers, setUser }) {
     setProfileErr("");
     if (!profileForm.name.trim()) { setProfileErr("Name is required"); return; }
     if (!profileForm.email.trim() || !profileForm.email.includes("@")) { setProfileErr("Valid email required"); return; }
+    if (!isValidCorpEmail(profileForm.email)) { setProfileErr(DOMAIN_ERR); return; }
     if (users.some(u => u.id !== user.id && u.email.toLowerCase() === profileForm.email.trim().toLowerCase())) {
       setProfileErr("This email is already taken by another account"); return;
     }
@@ -3275,6 +3323,7 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
   /* ── Save basic edits ── */
   const save = async () => {
     if (!form.name.trim() || !form.email.trim()) { setErr("Name and email are required"); return; }
+    if (!isValidCorpEmail(form.email)) { setErr(DOMAIN_ERR); return; }
     if (users.some(u => u.email.toLowerCase() === form.email.toLowerCase() && u.id !== editedUser.id)) { setErr("Email already used"); return; }
     /* If a new password was typed, update it server-side (bcrypt hashed) */
     if (form.password && form.password.trim().length > 0) {
@@ -3581,6 +3630,7 @@ function CreateUserPage({ role, user, users, setUsers, setPage }) {
   const validate = () => {
     if (!form.name.trim()) return "Name is required";
     if (!form.email.trim() || !form.email.includes("@")) return "Valid email required";
+    if (!isValidCorpEmail(form.email)) return DOMAIN_ERR;
     if (!form.password || form.password.length < 6) return "Password min 6 characters";
     if (form.newRole === "lead" && !form.team) return "Team is required for a Lead";
     if (form.team === "__custom__" && !form.customTeam.trim()) return "Enter a custom team name";
