@@ -70,7 +70,7 @@ const INITIAL_USERS = [];  // kept so useState(INITIAL_USERS) compiles without c
     • WorkPulse_TimeLog  — every Log Time submission
     • WorkPulse_Users    — all user accounts (auto-synced)
 */
-const API_BASE = "http://localhost:6011/api";
+const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:6011/api";
 
 /* ─── TIMELOG API ──────────────────────────────────────────── */
 
@@ -1819,7 +1819,8 @@ function TeamReportsPage({ user, reports, users }) {
 
   /* ── Stats based on filteredRows (respects ALL active filters) ── */
   const totalMins       = filteredRows.reduce((s, r) => s + (parseInt(r.minutes) || 0), 0);
-  const uniqueReporters = new Set(filteredRows.map(r => r.userId)).size;
+  const empReporterIds  = new Set(filteredRows.filter(r => myEmps.some(e => e.id === r.userId)).map(r => r.userId));
+  const uniqueReporters = empReporterIds.size;   // employees only — leads excluded
   const reporterIds     = new Set(filteredRows.map(r => r.userId));
   const missingCount    = myEmps.filter(e => !trackerSubmittedIds.has(e.id)).length;
   const dateLabel       = filter === "today" ? "Today" : filter === "week" ? "This Week" : filter === "month" ? "This Month"
@@ -1978,9 +1979,14 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
   }), [filteredByDate, locFilter, taskFilter, q, users]);
 
   /* Stats based on filteredRows (respects ALL active filters) */
-  const totalMins       = filteredRows.reduce((s, r) => s + (parseInt(r.minutes) || 0), 0);
-  const uniqueReporters = new Set(filteredRows.map(r => r.userId)).size;
-  const allEmps         = users.filter(u => u.role === "employee");
+  const totalMins = filteredRows.reduce((s, r) => s + (parseInt(r.minutes) || 0), 0);
+  /* Scope allEmps to the current lead/team filter so the denominator matches */
+  const allEmps = leadFilter === "all"
+    ? users.filter(u => u.role === "employee")
+    : users.filter(u => u.role === "employee" && u.leadId === leadFilter);
+  /* Count only employees in filteredRows — leads are excluded from this stat */
+  const empReporterIds  = new Set(filteredRows.filter(r => allEmps.some(e => e.id === r.userId)).map(r => r.userId));
+  const uniqueReporters = empReporterIds.size;
   const reporterIds     = new Set(filteredRows.map(r => r.userId));
   const missingCount    = allEmps.filter(e => !reporterIds.has(e.id)).length;
 
