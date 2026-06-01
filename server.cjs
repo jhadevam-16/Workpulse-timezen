@@ -14,19 +14,23 @@ app.use(express.json({ limit: "5mb" }));
 /* ══════════════════════════════════════════════════════════════
    DATABASE CONFIG — fill in your SQL Server details below
    ══════════════════════════════════════════════════════════════ */
+require('dotenv').config();
+
 const DB_CONFIG = {
-  user:     "PyAiapp",      // SQL Server login
-  password: "Aiuser123",      // SQL Server password
-  server:   "SERVER_IP",       // e.g. "localhost" | "SERVER\\INSTANCE"
-  database: "AIDB",            // must exist in advance
-  port:     1433,
+  user: "PyAiapp",
+  password: "Aiuser123",
+  server: process.env.SERVER_IP,
+  database: "AIDB",
+  port: 1433,
   options: {
-    encrypt:               false,     // true for Azure SQL, false for on-premise
-    trustServerCertificate: true,     // true for local / self-signed certs
-    enableArithAbort:       true,
+    encrypt: false,
+    trustServerCertificate: true,
+    enableArithAbort: true,
   },
   pool: { max: 10, min: 0, idleTimeoutMillis: 30000 },
 };
+
+console.log("DB Server:", DB_CONFIG.server);
 /* ══════════════════════════════════════════════════════════════ */
 
 /* ── Connection pool (singleton) ── */
