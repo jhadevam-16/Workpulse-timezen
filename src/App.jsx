@@ -34,13 +34,13 @@ const EMPLOYEES = [];  // kept so any stray reference doesn't throw; not used fo
 
 /* Colour palette assigned to leads by position (cycles if > palette length) */
 const TEAM_COLORS = ["#3B82F6","#EC4899","#10B981","#F59E0B","#8B5CF6","#EF4444","#06B6D4","#D946EF"];
-const TASK_OPTS = ["New Development", "Support", "Maintenance", "Research", "Meeting"];
+const TASK_OPTS = ["New Development", "Support", "Maintenance", "Research", "Meeting", "Time Off"];
 const LOC_OPTS  = ["Asia", "US", "UK", "Germany"];
 /* ─── Extended location options for Log Time form ─────────── */
 const LOG_LOC_OPTS = ["Asia", "US", "UK", "Germany", "IW", "MFS"];
 const TEAM_OPTS = ["Engineering", "Design", "QA", "Product"];
 const FL = { Asia: "🌏", US: "🇺🇸", UK: "🇬🇧", Germany: "🇩🇪", IW: "🔹", MFS: "🔸" };
-const TICO = { "New Development": "⚡", Support: "🛟", Maintenance: "🔧", Research: "🔍", Meeting: "🗣" };
+const TICO = { "New Development": "⚡", Support: "🛟", Maintenance: "🔧", Research: "🔍", Meeting: "🗣", "Time Off": "🏖️" };
 
 const INITIAL_REPORTS = []; // No pre-seeded demo data — all reports come from real submissions
 
@@ -324,6 +324,20 @@ async function dbUpdatePassword(id, newPassword) {
       body: JSON.stringify({ id, newPassword }),
     });
   } catch (err) { console.warn("[WorkPulse] DB update-password failed:", err); }
+}
+
+/* Verify current password and change to new — returns { ok } or throws with server error message */
+async function dbChangePassword(id, currentPassword, newPassword) {
+  const res = await fetch(`${API_BASE}/users/change-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, currentPassword, newPassword }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || `HTTP ${res.status}`);
+  }
+  return res.json(); // { ok: true }
 }
 
 /* Server-side login — validates against bcrypt hash in DB */
@@ -1049,8 +1063,12 @@ function LeadDashboard({ user, reports, users = [], addReport, editReport }) {
   const todayIds = new Set(todayReports.map(r => r.userId));
   const reportedCount = myEmps.filter(e => todayIds.has(e.id)).length;
   const totalMins = todayReports.reduce((s, r) => s + r.minutes, 0);
-  const chartDates = ["05-13","05-14","05-15","05-16","05-17","05-18","05-19"];
-  const weekData = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((l, i) => ({ day: l, reports: reports.filter(r => r.leadId === leadId && r.date === `2026-${chartDates[i]}`).length }));
+  /* ── Dynamic current Mon-Sun week dates (same logic as AdminDashboard) ── */
+  const leadWeekStart = new Date(_today);
+  const leadDow = _today.getDay(); // 0=Sun..6=Sat
+  leadWeekStart.setDate(_today.getDate() - (leadDow === 0 ? 6 : leadDow - 1));
+  const leadWeekDates = Array.from({ length: 7 }, (_, i) => { const d = new Date(leadWeekStart); d.setDate(leadWeekStart.getDate() + i); return _fmt(d); });
+  const weekData = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((l, i) => ({ day: l, reports: reports.filter(r => r.leadId === leadId && r.date === leadWeekDates[i]).length }));
 
   /* Edit state for team reports table */
   const [editingReport, setEditingReport] = useState(null);
@@ -1606,7 +1624,7 @@ function ReportExportModal({ role, user, reports, users, onClose }) {
               <div style={{ fontSize: 10, fontWeight: 700, color: C.dim, fontFamily: MONO, letterSpacing: ".07em", marginBottom: 7 }}>TEAM</div>
               <select value={selectedTeam} onChange={e => setSelectedTeam(e.target.value)} style={inpS}>
                 <option value="All">🏢 All Teams</option>
-                {["Engineering","Design","QA"].map(t => <option key={t} value={t}>{t}</option>)}
+                {availableTeams.filter(t => t !== "All").map(t => <option key={t} value={t}>{t}</option>)}
               </select>
             </div>
           )}
@@ -2143,7 +2161,7 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
 }
 
 /* ─── MY REPORTS PAGE ─────────────────────────────────────── */
-function MyReportsPage({ user, reports, editReport, deleteReport }) {
+function MyReportsPage({ user, reports, users = [], editReport, deleteReport }) {
   const [filter, setFilter] = useState("all");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
@@ -2182,7 +2200,7 @@ function MyReportsPage({ user, reports, editReport, deleteReport }) {
 
   return (
     <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
-      {showExport && <ReportExportModal role="employee" user={user} reports={reports} users={[]} onClose={() => setShowExport(false)} />}
+      {showExport && <ReportExportModal role="employee" user={user} reports={reports} users={users} onClose={() => setShowExport(false)} />}
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: "14px 18px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
         <div>
           <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A" }}>📅 Filter Reports</div>
@@ -2610,18 +2628,20 @@ function SettingsPage({ user, role, users, setUsers, setUser }) {
     setTimeout(() => setProfileDone(false), 3000);
   };
 
-  const handleChangePassword = () => {
+  const handleChangePassword = async () => {
     setPwErr("");
     if (!pwForm.current) { setPwErr("Enter your current password"); return; }
-    const me = users.find(u => u.id === user.id);
-    if (!me || me.password !== pwForm.current) { setPwErr("Current password is incorrect"); return; }
     if (!pwForm.next || pwForm.next.length < 6) { setPwErr("New password must be at least 6 characters"); return; }
     if (pwForm.next !== pwForm.confirm) { setPwErr("New passwords do not match"); return; }
     if (pwForm.next === pwForm.current) { setPwErr("New password must differ from current password"); return; }
-    setUsers(prev => prev.map(u => u.id === user.id ? { ...u, password: pwForm.next } : u));
-    setPwDone(true);
-    setPwForm({ current: "", next: "", confirm: "" });
-    setTimeout(() => setPwDone(false), 3000);
+    try {
+      await dbChangePassword(user.id, pwForm.current, pwForm.next);
+      setPwDone(true);
+      setPwForm({ current: "", next: "", confirm: "" });
+      setTimeout(() => setPwDone(false), 3000);
+    } catch (err) {
+      setPwErr(err.message || "Password change failed. Please try again.");
+    }
   };
 
   const openForgot = () => {
@@ -2637,13 +2657,17 @@ function SettingsPage({ user, role, users, setUsers, setUser }) {
     setFpStep(2);
   };
 
-  const handleFpReset = () => {
+  const handleFpReset = async () => {
     setFpErr("");
     if (!fpNew || fpNew.length < 6) { setFpErr("New password must be at least 6 characters"); return; }
     if (fpNew !== fpConfirm) { setFpErr("Passwords do not match"); return; }
-    setUsers(prev => prev.map(u => u.id === user.id ? { ...u, password: fpNew } : u));
-    setFpDone(true);
-    setTimeout(() => closeForgot(), 2500);
+    try {
+      await dbUpdatePassword(user.id, fpNew);
+      setFpDone(true);
+      setTimeout(() => closeForgot(), 2500);
+    } catch (err) {
+      setFpErr("Password reset failed. Please try again.");
+    }
   };
 
   const inp = { width: "100%", padding: "9px 12px", borderRadius: 7, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 12, outline: "none", boxSizing: "border-box" };
@@ -4419,7 +4443,7 @@ export default function App() {
       case "teams":        return <TeamsPage reports={reports} users={users} setUsers={setUsers} role={role} />;
       case "reports":      return <OrgReportsPage reports={reports} users={users} csvRows={csvRows} onDownloadCSV={handleDownloadCSV} onClearCSV={handleClearCSV} />;
       case "teamreports":  return <TeamReportsPage user={user} reports={reports} users={users} />;
-      case "myreports":    return <MyReportsPage user={user} reports={reports} editReport={editReport} deleteReport={deleteReport} />;
+      case "myreports":    return <MyReportsPage user={user} reports={reports} users={users} editReport={editReport} deleteReport={deleteReport} />;
       case "logtime":      return <LogTimePage user={user} users={users} addReport={addReport} />;
       case "analytics":    return <AnalyticsPage role={role} user={user} reports={reports} users={users} />;
       case "profile":      return <ProfilePage user={user} role={role} users={users} setUsers={setUsers} setUser={setUser} />;
