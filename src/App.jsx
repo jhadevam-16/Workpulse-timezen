@@ -1071,18 +1071,10 @@ function LeadDashboard({ user, reports, users = [], addReport, editReport }) {
   const weekData = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((l, i) => ({ day: l, reports: reports.filter(r => r.leadId === leadId && r.date === leadWeekDates[i]).length }));
 
   /* Edit state for team reports table */
-  const [editingReport, setEditingReport] = useState(null);
-  const [editForm, setEditForm] = useState({});
+
   const inpE = { width: "100%", padding: "7px 10px", borderRadius: 6, border: `1px solid ${C.border}`, background: "#F8F5F0", color: "#0A0A0A", fontSize: 11, outline: "none", boxSizing: "border-box" };
 
-  const startEdit = (r) => {
-    setEditingReport(r);
-    setEditForm({ project: r.project || "", task: r.task || "", location: r.location || "", minutes: String(r.minutes || ""), description: r.description || "" });
-  };
-  const saveEdit = () => {
-    if (editReport) editReport(editingReport.id, { project: editForm.project, task: editForm.task, location: editForm.location, minutes: parseInt(editForm.minutes) || 0, description: editForm.description });
-    setEditingReport(null);
-  };
+
 
   /* Edit state for lead's own submissions (My Recent Submissions section) */
   const [leadEditId, setLeadEditId] = useState(null);
@@ -1158,52 +1150,8 @@ function LeadDashboard({ user, reports, users = [], addReport, editReport }) {
       </div>
 
       {/* Edit modal for report (inline overlay) */}
-      {editingReport && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 }} onClick={e => { if (e.target === e.currentTarget) setEditingReport(null); }}>
-          <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 14, width: "100%", maxWidth: 460, overflow: "hidden" }}>
-            <div style={{ padding: "13px 18px", borderBottom: `1px solid ${C.border}`, background: "linear-gradient(135deg,rgba(59,130,246,.08),rgba(99,102,241,.05))", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A" }}>✏️ Edit Report</div>
-              <button onClick={() => setEditingReport(null)} style={{ background: "transparent", border: "none", color: C.muted, fontSize: 16, cursor: "pointer" }}>✕</button>
-            </div>
-            <div style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 9 }}>
-                <div>
-                  <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 4 }}>PROJECT</div>
-                  <input type="text" value={editForm.project} onChange={e => setEditForm(f => ({ ...f, project: e.target.value }))} style={inpE} />
-                </div>
-                <div>
-                  <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 4 }}>LOCATION</div>
-                  <select value={editForm.location} onChange={e => setEditForm(f => ({ ...f, location: e.target.value }))} style={inpE}>
-                    {LOG_LOC_OPTS.map(l => <option key={l} value={l}>{l}</option>)}
-                  </select>
-                </div>
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 9 }}>
-                <div>
-                  <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 4 }}>TASK</div>
-                  <select value={editForm.task} onChange={e => setEditForm(f => ({ ...f, task: e.target.value }))} style={inpE}>
-                    {TASK_OPTS.map(t => <option key={t} value={t}>{t}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 4 }}>MINUTES</div>
-                  <input type="number" value={editForm.minutes} onChange={e => setEditForm(f => ({ ...f, minutes: e.target.value }))} style={inpE} />
-                </div>
-              </div>
-              <div>
-                <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 4 }}>DESCRIPTION</div>
-                <textarea rows={3} value={editForm.description} onChange={e => setEditForm(f => ({ ...f, description: e.target.value }))} style={{ ...inpE, resize: "vertical", lineHeight: 1.5 }} />
-              </div>
-              <div style={{ display: "flex", gap: 8, marginTop: 2 }}>
-                <button onClick={() => setEditingReport(null)} style={{ flex: 1, padding: "9px", borderRadius: 7, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 12, fontWeight: 600, cursor: "pointer" }}>Cancel</button>
-                <button onClick={saveEdit} style={{ flex: 2, padding: "9px", borderRadius: 7, border: "none", background: GRAD_ACC, color: "#fff", fontSize: 12, fontWeight: 700, fontFamily: SYNE, cursor: "pointer" }}>→ Save Changes</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <ReportsTable reports={todayReports} users={users} title="📋 Team Reports — Today" showReporter={true} onEdit={startEdit} />
+      
+      
 
       {/* ── Lead's Own Recent Submissions ── */}
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, overflow: "hidden" }}>
@@ -3323,16 +3271,16 @@ function PromoteLeadModal({ emp, users, setUsers, setPage, onClose, onBack }) {
     </div>
   );
 }
-function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
+function EditUserModal({ editedUser, users, setUsers, isAdmin, currentUser, onClose }) {
   const [form, setForm] = useState({ name: editedUser.name, email: editedUser.email, password: "", team: editedUser.team || "", pos: editedUser.pos || "", status: editedUser.status || "active" });
   const [done, setDone] = useState(false); const [err, setErr] = useState("");
   const [showPw, setShowPw] = useState(false);
 
   /* ── Promote section ── */
   const [showPromote, setShowPromote] = useState(false);
-  const [promoteTarget, setPromoteTarget] = useState(null);   // "lead" | "admin" | "employee"
-  const [teamChoice, setTeamChoice]     = useState(null);    // "existing" | "new"
-  const [existingTeamSel, setExistingTeamSel] = useState(""); // for existing-team pick
+  const [promoteTarget, setPromoteTarget] = useState(null);
+  const [teamChoice, setTeamChoice]     = useState(null);
+  const [existingTeamSel, setExistingTeamSel] = useState("");
   const [newTeamName, setNewTeamName]   = useState("");
   const [selMembers, setSelMembers]     = useState(new Set());
   const [promoteDone, setPromoteDone]   = useState(false);
@@ -3342,12 +3290,10 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
   const chipBtn = (active, color) => ({ padding: "8px 14px", borderRadius: 8, border: `1px solid ${active ? color : C.border}`, background: active ? `${color}18` : "transparent", color: active ? color : C.dim, fontSize: 11, fontWeight: active ? 700 : 500, cursor: "pointer", transition: "all .15s" });
 
   const userRole = editedUser.role;
+  const isOriginalAdmin = currentUser?.id === "admin1";
   const allEmps  = users.filter(u => u.role === "employee" && u.id !== editedUser.id);
   const existingTeams = [...new Set(users.filter(u => u.role === "lead").map(u => u.team).filter(Boolean))];
-
-  /* members from a different team than the new team being formed */
   const crossTeam = [...selMembers].map(id => users.find(u => u.id === id)).filter(m => m && m.team && m.team !== newTeamName.trim());
-
   const toggleMember = id => setSelMembers(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
   /* ── Save basic edits ── */
@@ -3355,18 +3301,16 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
     if (!form.name.trim() || !form.email.trim()) { setErr("Name and email are required"); return; }
     if (!isValidCorpEmail(form.email)) { setErr(DOMAIN_ERR); return; }
     if (users.some(u => u.email.toLowerCase() === form.email.toLowerCase() && u.id !== editedUser.id)) { setErr("Email already used"); return; }
-    /* If a new password was typed, update it server-side (bcrypt hashed) */
     if (form.password && form.password.trim().length > 0) {
       if (form.password.trim().length < 6) { setErr("Password min 6 characters"); return; }
       await dbUpdatePassword(editedUser.id, form.password.trim()).catch(console.warn);
     }
-    /* Save everything except the password field into local state */
     const { password: _pw, ...safeForm } = form;
     setUsers(prev => prev.map(u => u.id === editedUser.id ? { ...u, ...safeForm } : u));
     setDone(true); setTimeout(() => onClose(), 900);
   };
 
-  /* ── Execute promotion ── */
+  /* ── Execute promotion / demotion ── */
   const doPromote = () => {
     setPromoteErr("");
     if (promoteTarget === "admin") {
@@ -3424,7 +3368,7 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
             <div><div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>EMAIL *</div><input type="email" value={form.email} autoComplete="off" onChange={e => setForm(f => ({ ...f, email: e.target.value }))} style={inp} /></div>
           </div>
 
-          {/* Password — set new only, never viewable (no eye toggle) */}
+          {/* Password */}
           <div>
             <div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>
               SET NEW PASSWORD <span style={{ color: C.muted }}>(leave blank to keep current)</span>
@@ -3438,7 +3382,7 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
                 onChange={e => setForm(f => ({ ...f, password: e.target.value }))}
                 style={{ ...inp, paddingRight: 38 }}
               />
-              <button onClick={() => setShowPw(p => !p)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "transparent", border: "none", color: C.muted, cursor: "pointer", fontSize: 15, padding: 2, lineHeight: 1 }} title={showPw ? "Hide" : "Show"}>
+              <button onClick={() => setShowPw(p => !p)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "transparent", border: "none", color: C.muted, cursor: "pointer", fontSize: 15, padding: 2, lineHeight: 1 }}>
                 {showPw ? "🙈" : "👁"}
               </button>
             </div>
@@ -3450,7 +3394,8 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
             <div>
               <div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>TEAM</div>
-              {isAdmin ? <select value={form.team} onChange={e => setForm(f => ({ ...f, team: e.target.value }))} style={inp}>{[...new Set(users.map(u => u.team).filter(Boolean))].sort().map(t => <option key={t}>{t}</option>)}</select>
+              {isAdmin
+                ? <select value={form.team} onChange={e => setForm(f => ({ ...f, team: e.target.value }))} style={inp}>{[...new Set(users.map(u => u.team).filter(Boolean))].sort().map(t => <option key={t}>{t}</option>)}</select>
                 : <div style={{ ...inp, color: C.dim, display: "flex", alignItems: "center" }}>{form.team}</div>}
             </div>
             <div><div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>POSITION</div><input type="text" value={form.pos} onChange={e => setForm(f => ({ ...f, pos: e.target.value }))} style={inp} /></div>
@@ -3478,14 +3423,16 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
             </button>
           </div>
 
-          {/* ── Promote / Change Role divider — Admin only ── */}
-          {isAdmin && userRole !== "admin" && (
+          {/* ── Promote / Demote section ──
+              Visible to any admin for non-admin users (promote/change role).
+              Visible ONLY to Admin1 when editing another admin (demote). ── */}
+          {isAdmin && (userRole !== "admin" || (isOriginalAdmin && editedUser.id !== currentUser?.id)) && (
             <>
               <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "4px 0" }}>
                 <div style={{ flex: 1, height: 1, background: C.border }} />
                 <button onClick={() => { setShowPromote(p => !p); setPromoteTarget(null); setTeamChoice(null); setPromoteErr(""); setPromoteDone(false); }}
                   style={{ padding: "5px 14px", borderRadius: 20, border: `1px solid ${showPromote ? C.amber + "80" : C.border}`, background: showPromote ? `${C.amber}12` : "transparent", color: showPromote ? C.amber : C.muted, fontSize: 10, fontWeight: 700, cursor: "pointer", fontFamily: MONO, letterSpacing: ".04em", display: "flex", alignItems: "center", gap: 5, whiteSpace: "nowrap" }}>
-                  🚀 {showPromote ? "Hide Promote" : "Promote / Change Role"}
+                  🚀 {showPromote ? "Hide" : (userRole === "admin" ? "Demote Admin" : "Promote / Change Role")}
                 </button>
                 <div style={{ flex: 1, height: 1, background: C.border }} />
               </div>
@@ -3501,26 +3448,39 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
                     </div>
                   ) : (
                     <>
-                      {/* ── Role option chips ── */}
+                      {/* ── Role chips ── */}
                       <div>
                         <div style={{ fontSize: 9, fontWeight: 700, color: C.dim, fontFamily: MONO, letterSpacing: ".07em", marginBottom: 8 }}>SELECT NEW ROLE</div>
                         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+
+                          {/* Employee → promote to lead or admin */}
                           {userRole === "employee" && (
                             <>
                               <button onClick={() => { setPromoteTarget("lead"); setTeamChoice(null); setPromoteErr(""); }} style={chipBtn(promoteTarget === "lead", C.accent)}>👔 Promote to Lead</button>
                               <button onClick={() => { setPromoteTarget("admin"); setTeamChoice(null); setPromoteErr(""); }} style={chipBtn(promoteTarget === "admin", C.amber)}>👑 Promote to Admin</button>
                             </>
                           )}
+
+                          {/* Lead → promote to admin or demote to employee */}
                           {userRole === "lead" && (
                             <>
                               <button onClick={() => { setPromoteTarget("admin"); setTeamChoice(null); setPromoteErr(""); }} style={chipBtn(promoteTarget === "admin", C.amber)}>👑 Promote to Admin</button>
                               <button onClick={() => { setPromoteTarget("employee"); setTeamChoice(null); setPromoteErr(""); }} style={chipBtn(promoteTarget === "employee", C.red)}>👤 Demote to Employee</button>
                             </>
                           )}
+
+                          {/* Admin → demote to lead or employee (Admin1 only) */}
+                          {userRole === "admin" && (
+                            <>
+                              <button onClick={() => { setPromoteTarget("lead"); setTeamChoice(null); setPromoteErr(""); }} style={chipBtn(promoteTarget === "lead", C.accent)}>👔 Demote to Lead</button>
+                              <button onClick={() => { setPromoteTarget("employee"); setTeamChoice(null); setPromoteErr(""); }} style={chipBtn(promoteTarget === "employee", C.red)}>👤 Demote to Employee</button>
+                            </>
+                          )}
+
                         </div>
                       </div>
 
-                      {/* ── Promote to Lead: Team selection ── */}
+                      {/* ── Team selection (when target role is lead) ── */}
                       {promoteTarget === "lead" && (
                         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                           <div>
@@ -3531,7 +3491,6 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
                             </div>
                           </div>
 
-                          {/* Existing team picker */}
                           {teamChoice === "existing" && (
                             <div>
                               <div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 6 }}>SELECT TEAM</div>
@@ -3545,19 +3504,15 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
                             </div>
                           )}
 
-                          {/* New team builder */}
                           {teamChoice === "new" && (
                             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                               <div>
                                 <div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 5 }}>TEAM NAME</div>
                                 <input type="text" placeholder="e.g. Product, Growth…" value={newTeamName} onChange={e => setNewTeamName(e.target.value)} style={inp} />
                               </div>
-
-                              {/* Multi-select employee list */}
                               <div>
                                 <div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 5 }}>
-                                  ADD TEAM MEMBERS
-                                  <span style={{ color: C.muted, fontWeight: 400, marginLeft: 6 }}>{selMembers.size} selected</span>
+                                  ADD TEAM MEMBERS <span style={{ color: C.muted, fontWeight: 400, marginLeft: 6 }}>{selMembers.size} selected</span>
                                 </div>
                                 <div style={{ border: `1px solid ${C.border}`, borderRadius: 9, overflow: "hidden", maxHeight: 190, overflowY: "auto" }}>
                                   {allEmps.length === 0
@@ -3568,7 +3523,6 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
                                         return (
                                           <div key={emp.id} onClick={() => toggleMember(emp.id)}
                                             style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", cursor: "pointer", background: checked ? `${C.accent}10` : i % 2 === 0 ? "#F0EBE3" : "#F5F1EC", borderBottom: i < allEmps.length - 1 ? `1px solid ${C.border}` : "none", transition: "background .12s" }}>
-                                            {/* Checkbox */}
                                             <div style={{ width: 16, height: 16, borderRadius: 4, border: `2px solid ${checked ? C.accent : C.border}`, background: checked ? C.accent : "transparent", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center", transition: "all .12s" }}>
                                               {checked && <span style={{ color: "#fff", fontSize: 10, fontWeight: 900, lineHeight: 1 }}>✓</span>}
                                             </div>
@@ -3585,8 +3539,6 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
                                   }
                                 </div>
                               </div>
-
-                              {/* Warning if cross-team members selected */}
                               {crossTeam.length > 0 && newTeamName.trim() && (
                                 <div style={{ background: `${C.amber}0D`, border: `1px solid ${C.amber}35`, borderRadius: 8, padding: "10px 13px", fontSize: 11, color: C.amber, lineHeight: 1.6 }}>
                                   ⚠️ <strong>{crossTeam.length} member{crossTeam.length > 1 ? "s" : ""}</strong> ({crossTeam.map(m => m.name).join(", ")}) will be moved from their current team to <strong>"{newTeamName.trim()}"</strong>.
@@ -3597,7 +3549,7 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
                         </div>
                       )}
 
-                      {/* ── Confirm for admin or demote (no extra steps) ── */}
+                      {/* ── Confirmation banner (admin promote or employee demote) ── */}
                       {(promoteTarget === "admin" || promoteTarget === "employee") && (
                         <div style={{ background: promoteTarget === "admin" ? `${C.amber}0D` : `${C.red}0D`, border: `1px solid ${promoteTarget === "admin" ? C.amber : C.red}30`, borderRadius: 8, padding: "10px 13px", fontSize: 11, color: promoteTarget === "admin" ? C.amber : C.red, lineHeight: 1.6 }}>
                           {promoteTarget === "admin"
@@ -3608,11 +3560,15 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, onClose }) {
 
                       {promoteErr && <div style={{ background: `${C.red}10`, border: `1px solid ${C.red}30`, borderRadius: 7, padding: "8px 12px", fontSize: 11, color: C.red }}>⚠️ {promoteErr}</div>}
 
-                      {/* Confirm button */}
+                      {/* ── Confirm button ── */}
                       {promoteTarget && (
                         <button onClick={doPromote}
                           style={{ padding: "10px 18px", borderRadius: 8, border: "none", background: promoteTarget === "admin" ? `linear-gradient(135deg,${C.amber},#EF4444)` : promoteTarget === "employee" ? C.red : GRAD_ACC, color: "#fff", fontSize: 12, fontWeight: 700, fontFamily: SYNE, cursor: "pointer" }}>
-                          {promoteTarget === "lead" ? "🚀 Confirm Promote to Lead" : promoteTarget === "admin" ? "👑 Confirm Promote to Admin" : "👤 Confirm Demote to Employee"}
+                          {promoteTarget === "lead"
+                            ? (userRole === "admin" ? "👔 Confirm Demote to Lead" : "🚀 Confirm Promote to Lead")
+                            : promoteTarget === "admin"
+                            ? "👑 Confirm Promote to Admin"
+                            : "👤 Confirm Demote to Employee"}
                         </button>
                       )}
                     </>
@@ -4082,7 +4038,7 @@ function ManageUsersPage({ role, user, users, setUsers, setPage }) {
           </div>
         </div>
       )}
-      {editU && <EditUserModal editedUser={editU} users={users} setUsers={setUsers} isAdmin={isAdmin} onClose={() => setEditU(null)} />}
+      {editU && <EditUserModal editedUser={editU} users={users} setUsers={setUsers} isAdmin={isAdmin} currentUser={user} onClose={() => setEditU(null)} />}
     </div>
   );
 }
