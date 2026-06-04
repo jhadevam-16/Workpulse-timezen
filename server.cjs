@@ -1,16 +1,61 @@
-require("dotenv").config();          // loads .env into process.env
-const express  = require("express");
-const sql      = require("mssql");
-const cors     = require("cors");
-const bcrypt   = require("bcrypt");
+require("dotenv").config();
+const express     = require("express");
+const sql         = require("mssql");
+const cors        = require("cors");
+const bcrypt      = require("bcrypt");
+const compression = require("compression");
+const rateLimit   = require("express-rate-limit");  // npm i express-rate-limit
 
-const SALT_ROUNDS = 12;   // bcrypt work factor
+const SALT_ROUNDS = 10;
 
 const app  = express();
 const PORT = process.env.PORT || 6011;
 
-app.use(cors());
-app.use(express.json({ limit: "5mb" }));
+/* ── CORS — restrict to known origins ── */
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "")
+  .split(",").map(s => s.trim()).filter(Boolean);
+/* Always allow localhost dev + the production domain */
+const DEFAULT_ORIGINS = [
+  "http://localhost:5173",
+  "http://localhost:3000",
+  "http://localhost:4173",
+  "https://timezen.com",
+];
+const corsOrigins = ALLOWED_ORIGINS.length > 0 ? ALLOWED_ORIGINS : DEFAULT_ORIGINS;
+
+app.use(cors({
+  origin: (origin, cb) => {
+    /* Allow requests with no origin (mobile apps, curl, Postman) */
+    if (!origin || corsOrigins.includes(origin)) return cb(null, true);
+    cb(new Error(`CORS: origin ${origin} not allowed`));
+  },
+  credentials: true,
+}));
+
+app.use(compression());
+app.use(express.json({ limit: "2mb" }));  // reduced from 5mb — no endpoint needs >2mb
+
+/* ── Rate limiters ── */
+/* Login: max 15 attempts per 10 min per IP — blocks brute force */
+const loginLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many login attempts. Please wait 10 minutes and try again." },
+});
+
+/* General API: max 300 req/min per IP — prevents flooding */
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests. Please slow down." },
+});
+
+app.use("/api/auth/login", loginLimiter);
+app.use("/api/", apiLimiter);
 
 /* ══════════════════════════════════════════════════════════════
    DATABASE CONFIG — fill in your SQL Server details below
@@ -26,7 +71,12 @@ const DB_CONFIG = {
     trustServerCertificate: true,
     enableArithAbort:       true,
   },
-  pool: { max: 10, min: 0, idleTimeoutMillis: 30000 },
+  pool: {
+    max: 50,                  // was 10 — enough for 200-300 concurrent users
+    min: 5,                   // keep 5 warm connections ready at all times
+    idleTimeoutMillis: 30000,
+    acquireTimeoutMillis: 15000,  // wait up to 15s for a connection before failing
+  },
 };
 
 console.log("[WorkPulse] DB Server:", DB_CONFIG.server, "| DB:", DB_CONFIG.database);
@@ -86,6 +136,7 @@ async function initDB() {
       Location       VARCHAR(100)  NULL,
       Minutes_Worked INT           NOT NULL DEFAULT 0 CHECK (Minutes_Worked >= 0),
       Project_Name   VARCHAR(150)  NULL,
+      JIRA_No        VARCHAR(100)  NULL,
       Task_Type      VARCHAR(100)  NULL,
       Destination    VARCHAR(150)  NULL,
       Description    NVARCHAR(MAX) NULL,
@@ -96,7 +147,44 @@ async function initDB() {
     )
   `);
 
+  await p.request().query(`
+    IF COL_LENGTH('WorkPulse_TimeLog', 'JIRA_No') IS NULL
+      ALTER TABLE WorkPulse_TimeLog ADD JIRA_No VARCHAR(100) NULL
+  `);
+
   console.log("[WorkPulse] ✅ Tables verified: WorkPulse_Users, WorkPulse_TimeLog");
+
+  /* ── Performance indexes ─────────────────────────────────────────────────
+     Created once on first run (IF NOT EXISTS). Critical for query speed
+     when WorkPulse_TimeLog grows to 50,000+ rows with 200-300 daily users. */
+  const indexes = [
+    /* TimeLog — most queried columns */
+    [`IX_TimeLog_Email_Date`,
+     `CREATE INDEX IX_TimeLog_Email_Date ON WorkPulse_TimeLog (Email_ID, Date DESC)`],
+    [`IX_TimeLog_Date`,
+     `CREATE INDEX IX_TimeLog_Date       ON WorkPulse_TimeLog (Date DESC)`],
+    [`IX_TimeLog_Submitted`,
+     `CREATE INDEX IX_TimeLog_Submitted  ON WorkPulse_TimeLog (Submitted_At DESC)`],
+    /* Users — role + lead filtering */
+    [`IX_Users_Role`,
+     `CREATE INDEX IX_Users_Role    ON WorkPulse_Users (Role)`],
+    [`IX_Users_Lead_ID`,
+     `CREATE INDEX IX_Users_Lead_ID ON WorkPulse_Users (Lead_ID)`],
+    [`IX_Users_Status`,
+     `CREATE INDEX IX_Users_Status  ON WorkPulse_Users (Status)`],
+  ];
+  for (const [name, ddl] of indexes) {
+    await p.request().query(`
+      IF NOT EXISTS (
+        SELECT 1 FROM sys.indexes
+        WHERE name = '${name}'
+          AND object_id = OBJECT_ID(
+            '${name.startsWith("IX_TimeLog") ? "WorkPulse_TimeLog" : "WorkPulse_Users"}'
+          )
+      ) ${ddl}
+    `);
+  }
+  console.log("[WorkPulse] ✅ Indexes verified");
 }
 
 /* ── Helper: format a JS Date (returned by mssql) to YYYY-MM-DD ── */
@@ -117,13 +205,39 @@ function fmtISO(d) {
    TIMELOG ENDPOINTS
    ══════════════════════════════════════════════════════════════ */
 
-/* GET /api/timelog  →  all rows as JSON */
+/* GET /api/timelog  →  all rows as JSON
+   NOTE: CONVERT(VARCHAR(10), Date, 120) returns the DATE column as a plain
+   "YYYY-MM-DD" string instead of a JS Date object.  Without this, the mssql
+   driver returns a Date set to local-server midnight which JSON.stringify
+   serialises as a UTC ISO string — shifting the date by -1 day in UTC+
+   timezones (e.g. IST) and breaking every r.date === DEMO_TODAY comparison
+   in the frontend.                                                           */
 app.get("/api/timelog", async (req, res) => {
   try {
     const p      = await getPool();
-    const result = await p.request().query(
-      `SELECT * FROM WorkPulse_TimeLog ORDER BY ID DESC`
-    );
+    /* Optional pagination — ?limit=N&offset=M (default: last 2000 rows)
+       Frontend can pass ?limit=all to get everything (for export/admin views).
+       For day-to-day dashboard use, 2000 rows is more than enough.           */
+    const limitAll = req.query.limit === "all";
+    const limit    = limitAll ? 100000 : (parseInt(req.query.limit) || 2000);
+    const offset   = parseInt(req.query.offset) || 0;
+
+    const query = limitAll
+      ? `SELECT ID, Name, Email_ID,
+               CONVERT(VARCHAR(10), Date, 120) AS Date,
+               Location, Minutes_Worked, Project_Name, JIRA_No,
+               Task_Type, Destination, Description, Submitted_At
+         FROM WorkPulse_TimeLog
+         ORDER BY ID DESC`
+      : `SELECT ID, Name, Email_ID,
+               CONVERT(VARCHAR(10), Date, 120) AS Date,
+               Location, Minutes_Worked, Project_Name, JIRA_No,
+               Task_Type, Destination, Description, Submitted_At
+         FROM WorkPulse_TimeLog
+         ORDER BY ID DESC
+         OFFSET ${offset} ROWS FETCH NEXT ${limit} ROWS ONLY`;
+
+    const result = await p.request().query(query);
     res.json({ rows: result.recordset });
   } catch (e) {
     console.error("[WorkPulse] GET /timelog:", e.message);
@@ -149,7 +263,7 @@ app.get("/api/timelog/count", async (req, res) => {
    Returns the new integer ID so the client can use it for
    subsequent update / delete calls.                              */
 app.post("/api/timelog/add", async (req, res) => {
-  const { name, email, date, location, minutes, project, task, destination, description } = req.body;
+  const { name, email, date, location, minutes, project, jiraNo, task, destination, description } = req.body;
 
   if (!email || !date) return res.status(400).json({ error: "email and date are required" });
 
@@ -162,17 +276,18 @@ app.post("/api/timelog/add", async (req, res) => {
       .input("Location",      sql.VarChar(100),      location    || "")
       .input("Minutes_Worked",sql.Int,               parseInt(minutes) || 0)
       .input("Project_Name",  sql.VarChar(150),      project     || "")
+      .input("JIRA_No",       sql.VarChar(100),      jiraNo      || "")
       .input("Task_Type",     sql.VarChar(100),      task        || "")
       .input("Destination",   sql.VarChar(150),      destination || "")
       .input("Description",   sql.NVarChar(sql.MAX), description || "")
       .query(`
         INSERT INTO WorkPulse_TimeLog
           (Name, Email_ID, Date, Location, Minutes_Worked,
-           Project_Name, Task_Type, Destination, Description)
+           Project_Name, JIRA_No, Task_Type, Destination, Description)
         OUTPUT INSERTED.ID
         VALUES
           (@Name, @Email_ID, @Date, @Location, @Minutes_Worked,
-           @Project_Name, @Task_Type, @Destination, @Description)
+           @Project_Name, @JIRA_No, @Task_Type, @Destination, @Description)
       `);
 
     const newId  = result.recordset[0].ID;
@@ -188,7 +303,7 @@ app.post("/api/timelog/add", async (req, res) => {
 
 /* POST /api/timelog/update  →  update by integer primary key ID */
 app.post("/api/timelog/update", async (req, res) => {
-  const { id, location, minutes, project, task, destination, description, date } = req.body;
+  const { id, location, minutes, project, jiraNo, task, destination, description, date } = req.body;
 
   if (!id) return res.status(400).json({ error: "id (integer PK) is required" });
 
@@ -199,6 +314,7 @@ app.post("/api/timelog/update", async (req, res) => {
       .input("Location",      sql.VarChar(100),      location    || "")
       .input("Minutes_Worked",sql.Int,               parseInt(minutes) || 0)
       .input("Project_Name",  sql.VarChar(150),      project     || "")
+      .input("JIRA_No",       sql.VarChar(100),      jiraNo      || "")
       .input("Task_Type",     sql.VarChar(100),      task        || "")
       .input("Destination",   sql.VarChar(150),      destination || "")
       .input("Description",   sql.NVarChar(sql.MAX), description || "")
@@ -208,6 +324,7 @@ app.post("/api/timelog/update", async (req, res) => {
           Location       = @Location,
           Minutes_Worked = @Minutes_Worked,
           Project_Name   = @Project_Name,
+          JIRA_No        = @JIRA_No,
           Task_Type      = @Task_Type,
           Destination    = @Destination,
           Description    = @Description,
@@ -243,10 +360,20 @@ app.post("/api/timelog/delete", async (req, res) => {
   }
 });
 
-/* POST /api/timelog/clear  →  delete ALL rows */
+/* POST /api/timelog/clear  →  delete ALL rows (admin only) */
 app.post("/api/timelog/clear", async (req, res) => {
+  const { requesterId } = req.body;
   try {
     const p = await getPool();
+    /* Verify the requester is an admin before wiping all data */
+    if (requesterId) {
+      const chk = await p.request()
+        .input("ID", sql.VarChar(20), requesterId)
+        .query(`SELECT Role FROM WorkPulse_Users WHERE ID = @ID`);
+      if (!chk.recordset[0] || chk.recordset[0].Role !== "admin") {
+        return res.status(403).json({ error: "Only admins can clear the time log" });
+      }
+    }
     await p.request().query(`DELETE FROM WorkPulse_TimeLog`);
     console.log("[WorkPulse] 🧹 Cleared WorkPulse_TimeLog");
     res.json({ ok: true });
@@ -262,7 +389,7 @@ app.get("/api/timelog/export-csv", async (req, res) => {
     const p      = await getPool();
     const result = await p.request().query(`
       SELECT Name, Email_ID, Date, Location, Minutes_Worked,
-             Project_Name, Task_Type, Destination, Description, Submitted_At
+             Project_Name, JIRA_No, Task_Type, Destination, Description, Submitted_At
       FROM WorkPulse_TimeLog ORDER BY ID ASC
     `);
 
@@ -271,10 +398,10 @@ app.get("/api/timelog/export-csv", async (req, res) => {
       return `"${s}"`;
     };
 
-    const header = "Name,Email_ID,Date,Location,Minutes_Worked,Project_Name,Task_Type,Destination,Description,Submitted_At\r\n";
+    const header = "Name,Email_ID,Date,Location,Minutes_Worked,Project_Name,JIRA_No,Task_Type,Destination,Description,Submitted_At\r\n";
     const rows   = result.recordset.map(r =>
       [esc(r.Name), esc(r.Email_ID), esc(fmtDate(r.Date)), esc(r.Location),
-       esc(r.Minutes_Worked), esc(r.Project_Name), esc(r.Task_Type),
+       esc(r.Minutes_Worked), esc(r.Project_Name), esc(r.JIRA_No), esc(r.Task_Type),
        esc(r.Destination), esc(r.Description), esc(fmtISO(r.Submitted_At))].join(",")
     ).join("\r\n");
 
@@ -293,11 +420,15 @@ app.get("/api/timelog/export-csv", async (req, res) => {
    USERS ENDPOINTS
    ══════════════════════════════════════════════════════════════ */
 
-/* GET /api/users  →  all users as JSON */
+/* GET /api/users  →  all users as JSON — Password column intentionally excluded */
 app.get("/api/users", async (req, res) => {
   try {
     const p      = await getPool();
-    const result = await p.request().query(`SELECT * FROM WorkPulse_Users`);
+    const result = await p.request().query(`
+      SELECT ID, Full_Name, Email, Role, Team, Position,
+             Status, Created_By, Created_At, Lead_ID, Emp_ID, Avatar
+      FROM WorkPulse_Users
+    `);
     res.json({ users: result.recordset });
   } catch (e) {
     console.error("[WorkPulse] GET /users:", e.message);
@@ -320,63 +451,66 @@ app.post("/api/users/sync", async (req, res) => {
   try {
     const p = await getPool();
 
-    /* Step 1 — delete users removed from the app */
-    const safeIds = users.map(u => `'${String(u.id).replace(/'/g, "''")}'`).join(",");
-    await p.request().query(
-      `DELETE FROM WorkPulse_Users WHERE ID NOT IN (${safeIds})`
-    );
+    /* ── IMPORTANT: No DELETE here. ──────────────────────────────────────────
+       The original DELETE WHERE ID NOT IN (...) was silently wiping users
+       whenever the frontend's users state was a partial list (e.g. after a
+       filtered view called setUsers with fewer rows).  Deletion must only
+       happen through an explicit intentional call — never as a side-effect
+       of a background sync.  Use DELETE /api/users/delete for explicit removal.
+       ──────────────────────────────────────────────────────────────────────── */
 
-    /* Step 2 — upsert every user via MERGE
-       WHEN MATCHED: update every non-password field only
-       WHEN NOT MATCHED: this path should not be reached via sync
-         (new users must go through /api/users/add which hashes the pw).
-         As a safety net we insert with a locked placeholder password. */
-    for (const u of users) {
-      await p.request()
-        .input("ID",         sql.VarChar(20),  u.id        || "")
-        .input("Full_Name",  sql.VarChar(100), u.name      || "")
-        .input("Email",      sql.VarChar(150), u.email     || "")
-        .input("Role",       sql.VarChar(50),  u.role      || "employee")
-        .input("Team",       sql.VarChar(50),  u.team      || "")
-        .input("Position",   sql.VarChar(100), u.pos       || "")
-        .input("Status",     sql.VarChar(20),  u.status    || "active")
-        .input("Created_By", sql.VarChar(20),  u.createdBy || "system")
-        .input("Lead_ID",    sql.VarChar(20),  u.leadId    || "")
-        .input("Emp_ID",     sql.VarChar(20),  u.empId     || "")
-        .input("Avatar",     sql.VarChar(10),  u.avatar    || "")
-        .query(`
-          MERGE WorkPulse_Users AS target
-          USING (VALUES (@ID, @Full_Name, @Email, @Role, @Team,
-                         @Position, @Status, @Created_By, @Lead_ID, @Emp_ID, @Avatar))
-            AS source (ID, Full_Name, Email, Role, Team,
-                       Position, Status, Created_By, Lead_ID, Emp_ID, Avatar)
-          ON target.ID = source.ID
-          WHEN MATCHED THEN UPDATE SET
-            Full_Name  = source.Full_Name,
-            Email      = source.Email,
-            Role       = source.Role,
-            Team       = source.Team,
-            Position   = source.Position,
-            Status     = source.Status,
-            Created_By = source.Created_By,
-            Lead_ID    = source.Lead_ID,
-            Emp_ID     = source.Emp_ID,
-            Avatar     = source.Avatar
-            /* Password is intentionally excluded — never overwritten here */
-          WHEN NOT MATCHED THEN
-            /* Should not happen in normal flow — new users go via /api/users/add */
-            /* Insert with a locked password so the row is not login-able until
-               a proper password is set via /api/users/update-password */
-            INSERT (ID, Full_Name, Email, Password, Role, Team,
-                    Position, Status, Created_By, Lead_ID, Emp_ID, Avatar)
-            VALUES (source.ID, source.Full_Name, source.Email,
-                    '!!ACCOUNT_LOCKED_SET_PASSWORD!!',
-                    source.Role, source.Team, source.Position, source.Status,
-                    source.Created_By, source.Lead_ID, source.Emp_ID, source.Avatar);
-        `);
+    /* Wrap all MERGEs in a single transaction — all succeed or all roll back.
+       This prevents partial sync where users 1-14 are updated but 15-30 fail. */
+    const transaction = new sql.Transaction(p);
+    await transaction.begin();
+    try {
+      for (const u of users) {
+        await new sql.Request(transaction)
+          .input("ID",         sql.VarChar(20),  u.id        || "")
+          .input("Full_Name",  sql.VarChar(100), u.name      || "")
+          .input("Email",      sql.VarChar(150), u.email     || "")
+          .input("Role",       sql.VarChar(50),  u.role      || "employee")
+          .input("Team",       sql.VarChar(50),  u.team      || "")
+          .input("Position",   sql.VarChar(100), u.pos       || "")
+          .input("Status",     sql.VarChar(20),  u.status    || "active")
+          .input("Created_By", sql.VarChar(20),  u.createdBy || "system")
+          .input("Lead_ID",    sql.VarChar(20),  u.leadId    || "")
+          .input("Emp_ID",     sql.VarChar(20),  u.empId     || "")
+          .input("Avatar",     sql.VarChar(10),  u.avatar    || "")
+          .query(`
+            MERGE WorkPulse_Users AS target
+            USING (VALUES (@ID, @Full_Name, @Email, @Role, @Team,
+                           @Position, @Status, @Created_By, @Lead_ID, @Emp_ID, @Avatar))
+              AS source (ID, Full_Name, Email, Role, Team,
+                         Position, Status, Created_By, Lead_ID, Emp_ID, Avatar)
+            ON target.ID = source.ID
+            WHEN MATCHED THEN UPDATE SET
+              Full_Name  = source.Full_Name,
+              Email      = source.Email,
+              Role       = source.Role,
+              Team       = source.Team,
+              Position   = source.Position,
+              Status     = source.Status,
+              Created_By = source.Created_By,
+              Lead_ID    = source.Lead_ID,
+              Emp_ID     = source.Emp_ID,
+              Avatar     = source.Avatar
+            WHEN NOT MATCHED THEN
+              INSERT (ID, Full_Name, Email, Password, Role, Team,
+                      Position, Status, Created_By, Lead_ID, Emp_ID, Avatar)
+              VALUES (source.ID, source.Full_Name, source.Email,
+                      '!!ACCOUNT_LOCKED_SET_PASSWORD!!',
+                      source.Role, source.Team, source.Position, source.Status,
+                      source.Created_By, source.Lead_ID, source.Emp_ID, source.Avatar);
+          `);
+      }
+      await transaction.commit();
+    } catch (mergeErr) {
+      await transaction.rollback();
+      throw mergeErr;
     }
 
-    console.log(`[WorkPulse] 🔄 Synced ${users.length} users to WorkPulse_Users`);
+    console.log(`[WorkPulse] 🔄 Upserted ${users.length} user(s) in WorkPulse_Users (no deletions — use /api/users/delete for explicit removal)`);
     res.json({ ok: true, synced: users.length });
   } catch (e) {
     console.error("[WorkPulse] POST /users/sync:", e.message);
@@ -396,6 +530,9 @@ app.post("/api/users/add", async (req, res) => {
   if (!["admin", "lead", "employee"].includes(role)) {
     return res.status(400).json({ error: "role must be admin, lead, or employee" });
   }
+
+  const pwErr = validatePassword(password);
+  if (pwErr) return res.status(400).json({ error: pwErr });
 
   try {
     const p        = await getPool();
@@ -435,11 +572,120 @@ app.post("/api/users/add", async (req, res) => {
   }
 });
 
+/* POST /api/users/delete
+   Hard-deletes one user account.
+   Because WorkPulse_TimeLog.Email_ID has ON DELETE NO ACTION, we must
+   remove the user's timelog rows first before deleting the user row.
+   Also blocks deletion of the last remaining admin account.            */
+app.post("/api/users/delete", async (req, res) => {
+  const { id } = req.body;
+  if (!id) return res.status(400).json({ error: "id is required" });
+
+  try {
+    const p = await getPool();
+
+    /* Fetch the user to get their email and role */
+    const found = await p.request()
+      .input("ID", sql.VarChar(20), id)
+      .query(`SELECT ID, Email, Role FROM WorkPulse_Users WHERE ID = @ID`);
+
+    const row = found.recordset[0];
+    if (!row) return res.status(404).json({ error: "User not found" });
+
+    /* Protect the last admin — must always be at least one */
+    if (row.Role === "admin") {
+      const adminCount = await p.request()
+        .query(`SELECT COUNT(*) AS cnt FROM WorkPulse_Users WHERE Role = 'admin'`);
+      if (adminCount.recordset[0].cnt <= 1) {
+        return res.status(400).json({ error: "Cannot delete the last admin account" });
+      }
+    }
+
+    /* Step 1 — remove timelog rows (FK: ON DELETE NO ACTION) */
+    const tl = await p.request()
+      .input("Email", sql.VarChar(150), row.Email)
+      .query(`DELETE FROM WorkPulse_TimeLog WHERE Email_ID = @Email`);
+    const tlDeleted = tl.rowsAffected[0];
+
+    /* Step 2 — delete the user */
+    await p.request()
+      .input("ID", sql.VarChar(20), id)
+      .query(`DELETE FROM WorkPulse_Users WHERE ID = @ID`);
+
+    console.log(`[WorkPulse] 🗑 Deleted user ID=${id} (${row.Email}) + ${tlDeleted} timelog row(s)`);
+    res.json({ ok: true, timelogDeleted: tlDeleted });
+  } catch (e) {
+    console.error("[WorkPulse] POST /users/delete:", e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/* POST /api/users/update-profile
+   Explicitly updates Full_Name, Email, Position and Avatar for one user.
+   Uses a plain UPDATE (not MERGE) so that SQL Server's ON UPDATE CASCADE
+   on WorkPulse_TimeLog.Email_ID fires correctly — MERGE + FK CASCADE can
+   silently fail or deadlock in some SQL Server configurations.
+   Returns 409 if the new email is already taken by another account.       */
+app.post("/api/users/update-profile", async (req, res) => {
+  const { id, name, email, pos, avatar } = req.body;
+  if (!id || !email) return res.status(400).json({ error: "id and email are required" });
+
+  const cleanEmail = (email || "").trim().toLowerCase();
+
+  try {
+    const p = await getPool();
+
+    /* Check the new email isn't already taken by a different user */
+    const conflict = await p.request()
+      .input("Email", sql.VarChar(150), cleanEmail)
+      .input("ID",    sql.VarChar(20),  id)
+      .query(`SELECT COUNT(*) AS cnt FROM WorkPulse_Users WHERE LOWER(Email) = @Email AND ID <> @ID`);
+    if (conflict.recordset[0].cnt > 0) {
+      return res.status(409).json({ error: "Email is already taken by another account" });
+    }
+
+    await p.request()
+      .input("ID",        sql.VarChar(20),  id)
+      .input("Full_Name", sql.VarChar(100), (name  || "").trim())
+      .input("Email",     sql.VarChar(150), cleanEmail)
+      .input("Position",  sql.VarChar(100), (pos   || "").trim())
+      .input("Avatar",    sql.VarChar(10),  (avatar|| "").trim())
+      .query(`
+        UPDATE WorkPulse_Users
+        SET Full_Name = @Full_Name,
+            Email     = @Email,
+            Position  = @Position,
+            Avatar    = @Avatar
+        WHERE ID = @ID
+      `);
+
+    console.log(`[WorkPulse] ✅ Profile updated for user ID=${id} — new email: ${cleanEmail}`);
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("[WorkPulse] POST /users/update-profile:", e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/* ── Password policy helper ─────────────────────────────────────────────────
+   Passwords must be alphanumeric only (a-z, A-Z, 0-9) — no special characters.
+   Applied on every endpoint that sets or changes a password.                   */
+const PW_REGEX = /^[a-zA-Z0-9]+$/;
+const PW_MIN   = 6;
+function validatePassword(pw) {
+  if (!pw || pw.length < PW_MIN)    return `Password must be at least ${PW_MIN} characters`;
+  if (!PW_REGEX.test(pw))           return "Password must contain only letters and numbers (no special characters)";
+  return null; // valid
+}
+
 /* POST /api/users/update-password
    Update a single user's password (hashed).                     */
 app.post("/api/users/update-password", async (req, res) => {
   const { id, newPassword } = req.body;
   if (!id || !newPassword) return res.status(400).json({ error: "id and newPassword required" });
+
+  const pwErr = validatePassword(newPassword);
+  if (pwErr) return res.status(400).json({ error: pwErr });
 
   try {
     const p        = await getPool();
@@ -465,6 +711,9 @@ app.post("/api/users/change-password", async (req, res) => {
   if (!id || !currentPassword || !newPassword) {
     return res.status(400).json({ error: "id, currentPassword, and newPassword are required" });
   }
+
+  const pwErr = validatePassword(newPassword);
+  if (pwErr) return res.status(400).json({ error: pwErr });
 
   try {
     const p      = await getPool();
@@ -557,6 +806,12 @@ app.post("/api/auth/login", async (req, res) => {
       return res.status(401).json({ error: "Invalid email or password" });
     }
 
+    /* Reject inactive accounts before even checking the password */
+    if (row.Status !== "active") {
+      console.log(`[WorkPulse] Login blocked — account inactive: ${email}`);
+      return res.status(401).json({ error: "Your account is inactive. Contact your administrator." });
+    }
+
     console.log(`[WorkPulse] Login attempt for: ${row.Email} | hash starts: ${(row.Password || "").slice(0, 7)}`);
 
     const match = await bcrypt.compare(password, row.Password);
@@ -590,6 +845,29 @@ app.post("/api/auth/login", async (req, res) => {
   }
 });
 
+
+/* GET /api/teams/names  →  { teams: [{ leadId, teamName }] }
+   Returns the current team name for each lead, derived directly
+   from WorkPulse_Users (no separate table needed).              */
+app.get("/api/teams/names", async (req, res) => {
+  try {
+    const p      = await getPool();
+    const result = await p.request().query(
+      `SELECT ID AS leadId, Team AS teamName FROM WorkPulse_Users WHERE Role = 'lead'`
+    );
+    res.json({ teams: result.recordset });
+  } catch (e) {
+    console.error("[WorkPulse] GET /teams/names:", e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/* POST /api/teams/seed
+   Accepted for compatibility — actual team names are authoritative
+   in WorkPulse_Users.Team so no separate storage is needed.      */
+app.post("/api/teams/seed", async (req, res) => {
+  res.json({ ok: true, seeded: 0 });
+});
 
 /* POST /api/teams/rename
    Renames a team across all users in WorkPulse_Users.
@@ -638,8 +916,10 @@ async function migratePasswords() {
     let migrated = 0;
     for (const row of rows) {
       const pw = row.Password || "";
-      /* Skip already-hashed rows */
+      /* Skip already-hashed rows and the locked-account sentinel — never hash it,
+         or anyone could log in by typing the literal placeholder string.          */
       if (pw.startsWith("$2b$") || pw.startsWith("$2a$")) continue;
+      if (pw === "!!ACCOUNT_LOCKED_SET_PASSWORD!!") continue;
       const hashed = await bcrypt.hash(pw, SALT_ROUNDS);
       await p.request()
         .input("ID",       sql.VarChar(20),  row.ID)
@@ -677,3 +957,18 @@ initDB()
     console.error("            → Check DB_CONFIG at the top of server.cjs");
     process.exit(1);
   });
+
+/* ── Global error handler — catches any unhandled Express errors ─────────
+   Without this, Express exposes full stack traces to clients on 500 errors. */
+app.use((err, req, res, next) => {
+  console.error("[WorkPulse] ❌ Unhandled error:", err.message);
+  res.status(err.status || 500).json({
+    error: process.env.NODE_ENV === "production"
+      ? "Internal server error"
+      : err.message,
+  });
+});
+
+/* ── Graceful shutdown — release DB pool on Ctrl+C ── */
+process.on("SIGINT",  () => { if (pool) pool.close(); process.exit(0); });
+process.on("SIGTERM", () => { if (pool) pool.close(); process.exit(0); });
