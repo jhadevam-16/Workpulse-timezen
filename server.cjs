@@ -19,7 +19,7 @@ const DEFAULT_ORIGINS = [
   "http://localhost:5173",
   "http://localhost:3000",
   "http://localhost:4173",
-  "https://timezen.com",
+  "https://timezen.vglgroup.com/",
 ];
 const corsOrigins = ALLOWED_ORIGINS.length > 0 ? ALLOWED_ORIGINS : DEFAULT_ORIGINS;
 
