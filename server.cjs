@@ -3,13 +3,110 @@ const express     = require("express");
 const sql         = require("mssql");
 const cors        = require("cors");
 const bcrypt      = require("bcrypt");
+const crypto      = require("crypto");
 const compression = require("compression");
 const rateLimit   = require("express-rate-limit");  // npm i express-rate-limit
 
-const SALT_ROUNDS = 10;
+const SALT_ROUNDS = 12;   // increased from 10 for stronger hashing
 
 const app  = express();
 const PORT = process.env.PORT || 6011;
+
+/* ══════════════════════════════════════════════════════════════
+   SECURITY HARDENING
+   ══════════════════════════════════════════════════════════════ */
+
+/* ── 1. Disable fingerprinting ── */
+app.disable("x-powered-by");
+
+/* ── 2. Security headers (equivalent to helmet) ── */
+app.use((req, res, next) => {
+  /* Prevent MIME-type sniffing */
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  /* Block iframes (clickjacking) */
+  res.setHeader("X-Frame-Options", "DENY");
+  /* XSS filter for legacy browsers */
+  res.setHeader("X-XSS-Protection", "1; mode=block");
+  /* Only send origin as referrer */
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  /* Strict HTTPS in production */
+  if (process.env.NODE_ENV === "production") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
+  }
+  /* Content Security Policy */
+  res.setHeader("Content-Security-Policy",
+    "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
+    "font-src 'self' data:; connect-src 'self' http://localhost:* https://timezen.vglgroup.com; " +
+    "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  );
+  /* Restrict browser features */
+  res.setHeader("Permissions-Policy",
+    "camera=(), microphone=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=()"
+  );
+  /* Prevent caching of sensitive API responses */
+  if (req.path.startsWith("/api/")) {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    res.setHeader("Pragma", "no-cache");
+  }
+  next();
+});
+
+/* ── 3. HTTPS redirect in production ── */
+if (process.env.NODE_ENV === "production") {
+  app.use((req, res, next) => {
+    if (req.headers["x-forwarded-proto"] && req.headers["x-forwarded-proto"] !== "https") {
+      return res.redirect(301, `https://${req.hostname}${req.url}`);
+    }
+    next();
+  });
+}
+
+/* ── 4. Input sanitization — strip HTML/script tags from all string inputs ── */
+function sanitizeStr(str) {
+  if (typeof str !== "string") return str;
+  return str
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/javascript:/gi, "")
+    .replace(/on\w+\s*=/gi, "")        // strip inline event handlers
+    .replace(/data:\s*text\/html/gi, "") // block data:text/html URIs
+    .trim();
+}
+function sanitizeBody(obj) {
+  if (!obj || typeof obj !== "object") return obj;
+  const clean = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === "string") clean[k] = sanitizeStr(v);
+    else if (Array.isArray(v)) clean[k] = v.map(item =>
+      typeof item === "object" ? sanitizeBody(item) : typeof item === "string" ? sanitizeStr(item) : item
+    );
+    else if (typeof v === "object" && v !== null) clean[k] = sanitizeBody(v);
+    else clean[k] = v;
+  }
+  return clean;
+}
+app.use((req, res, next) => {
+  if (req.body && typeof req.body === "object") req.body = sanitizeBody(req.body);
+  next();
+});
+
+/* ── 5. Request timeout — kill requests that hang > 30s ── */
+app.use((req, res, next) => {
+  res.setTimeout(30000, () => {
+    if (!res.headersSent) res.status(408).json({ error: "Request timeout" });
+  });
+  next();
+});
+
+/* ── 6. Block suspicious paths (path traversal, PHP probes, etc.) ── */
+app.use((req, res, next) => {
+  const suspicious = /(\.\.|%2e%2e|\.php|\.asp|\.env|\/wp-|\/admin|\/cgi-bin)/i;
+  if (suspicious.test(req.path)) {
+    return res.status(403).json({ error: "Forbidden" });
+  }
+  next();
+});
 
 /* ── CORS — restrict to known origins ── */
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "")
@@ -36,26 +133,50 @@ app.use(compression());
 app.use(express.json({ limit: "2mb" }));  // reduced from 5mb — no endpoint needs >2mb
 
 /* ── Rate limiters ── */
-/* Login: max 15 attempts per 10 min per IP — blocks brute force */
+/* Login: max 10 attempts per 15 min per IP — blocks brute force */
 const loginLimiter = rateLimit({
-  windowMs: 10 * 60 * 1000,
-  max: 15,
+  windowMs: 15 * 60 * 1000,
+  max: 10,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: "Too many login attempts. Please wait 10 minutes and try again." },
+  message: { error: "Too many login attempts. Please wait 15 minutes and try again." },
 });
 
-/* General API: max 300 req/min per IP — prevents flooding */
-const apiLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 300,
+/* Password changes: max 5 per 15 min per IP */
+const pwChangeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many password change attempts. Please wait and try again." },
+});
+
+/* Sensitive admin operations: max 10 per 15 min per IP */
+const adminLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many requests. Please slow down." },
 });
 
-app.use("/api/auth/login", loginLimiter);
-app.use("/api/", apiLimiter);
+/* General API: max 200 req/min per IP — prevents flooding */
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 200,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests. Please slow down." },
+});
+
+app.use("/api/auth/login",           loginLimiter);
+app.use("/api/auth/seed-admin",      adminLimiter);
+app.use("/api/users/change-password", pwChangeLimiter);
+app.use("/api/users/update-password", pwChangeLimiter);
+app.use("/api/users/add",            adminLimiter);
+app.use("/api/users/delete",         adminLimiter);
+app.use("/api/timelog/clear",        adminLimiter);
+app.use("/api/",                     apiLimiter);
 
 /* ══════════════════════════════════════════════════════════════
    DATABASE CONFIG — fill in your SQL Server details below
@@ -802,20 +923,21 @@ app.post("/api/auth/login", async (req, res) => {
 
     const row = result.recordset[0];
     if (!row) {
-      console.log(`[WorkPulse] Login failed — no user found for email: ${email}`);
+      console.log(`[WorkPulse] Login failed — no user found for email: ${email.replace(/^(.{3}).*(@.*)$/, "$1***$2")}`);
       return res.status(401).json({ error: "Invalid email or password" });
     }
 
     /* Reject inactive accounts before even checking the password */
     if (row.Status !== "active") {
-      console.log(`[WorkPulse] Login blocked — account inactive: ${email}`);
+      console.log(`[WorkPulse] Login blocked — account inactive: ${email.replace(/^(.{3}).*(@.*)$/, "$1***$2")}`);
       return res.status(401).json({ error: "Your account is inactive. Contact your administrator." });
     }
 
-    console.log(`[WorkPulse] Login attempt for: ${row.Email} | hash starts: ${(row.Password || "").slice(0, 7)}`);
+    /* Mask email in logs — only show first 3 chars + domain */
+    const maskedEmail = row.Email.replace(/^(.{3}).*(@.*)$/, "$1***$2");
+    console.log(`[WorkPulse] Login attempt for: ${maskedEmail}`);
 
     const match = await bcrypt.compare(password, row.Password);
-    console.log(`[WorkPulse] bcrypt.compare result: ${match}`);
 
     if (!match) return res.status(401).json({ error: "Invalid email or password" });
 
@@ -958,17 +1080,29 @@ initDB()
     process.exit(1);
   });
 
+/* ── 404 handler — block probing of undefined routes ── */
+app.use((req, res) => {
+  res.status(404).json({ error: "Not found" });
+});
+
 /* ── Global error handler — catches any unhandled Express errors ─────────
-   Without this, Express exposes full stack traces to clients on 500 errors. */
+   NEVER expose stack traces or internal details to clients.                */
 app.use((err, req, res, next) => {
   console.error("[WorkPulse] ❌ Unhandled error:", err.message);
-  res.status(err.status || 500).json({
-    error: process.env.NODE_ENV === "production"
-      ? "Internal server error"
-      : err.message,
-  });
+  /* Always return a generic message — even in dev, don't leak internals */
+  res.status(err.status || 500).json({ error: "Internal server error" });
 });
 
 /* ── Graceful shutdown — release DB pool on Ctrl+C ── */
 process.on("SIGINT",  () => { if (pool) pool.close(); process.exit(0); });
 process.on("SIGTERM", () => { if (pool) pool.close(); process.exit(0); });
+
+/* ── Catch uncaught exceptions so the process doesn't crash silently ── */
+process.on("uncaughtException", err => {
+  console.error("[WorkPulse] ❌ Uncaught exception:", err.message);
+  if (pool) pool.close();
+  process.exit(1);
+});
+process.on("unhandledRejection", reason => {
+  console.error("[WorkPulse] ❌ Unhandled rejection:", reason);
+});

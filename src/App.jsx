@@ -48,7 +48,7 @@ const TEAM_COLORS = ["#3B82F6","#EC4899","#10B981","#F59E0B","#8B5CF6","#EF4444"
 const TASK_OPTS = ["New Development", "Support", "Maintenance", "Research", "Meeting", "Time Off"];
 const LOC_OPTS  = ["Asia", "US", "UK-IW", "UK-TJC", "Germany", "Global"];
 /*  Extended location options for Log Time form  */
-const LOG_LOC_OPTS = ["Asia", "US", "UK-IW", "UK-TJC", "Germany", "MFS", "Global"];
+const LOG_LOC_OPTS = ["Asia", "US", "UK-IW", "UK-TJC", "Germany", "MFS", "Global", "Leave"];
 const TEAM_OPTS = ["Engineering", "Design", "QA", "Product"];
 const FL = { Asia: "🌏", US: "🇺🇸", "UK-IW": "🇬🇧", "UK-TJC": "🇬🇧", Germany: "🇩🇪", IW: "🇬🇧", MFS: "🏢", Global: "🌐" };
 const TICO = { "New Development": "🛠️", Support: "🎧", Maintenance: "🔧", Research: "🔎", Meeting: "👥", "Time Off": "🏖️" };
@@ -437,7 +437,24 @@ const PAGE_META = {
 };
 
 /*  HELPERS  */
-const fmtDate = d => { const s = (typeof d === "string" && d.includes("-")) ? d : new Date(d).toISOString().slice(0,10); const [y,m,dd] = s.split("-"); return `${dd}/${m}/${y}`; };
+const getGreeting = () => { const h = new Date().getHours(); if (h < 12) return "Good morning"; if (h < 17) return "Good afternoon"; return "Good evening"; };
+
+/* Eye / crossed-eye SVG icons for password toggle */
+const EyeIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+    <circle cx="12" cy="12" r="3"/>
+  </svg>
+);
+const EyeOffIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+    <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/>
+    <line x1="1" y1="1" x2="23" y2="23"/>
+  </svg>
+);
+const fmtDate = d => { if (!d) return ""; try { const s = (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d)) ? d : (() => { const dt = new Date(d); if (isNaN(dt)) return null; return dt.toISOString().slice(0,10); })(); if (!s) return ""; const [y,m,dd] = s.split("-"); return `${dd}/${m}/${y}`; } catch(_) { return ""; } };
 const fmtDay  = d => { const wd = new Date(d + "T00:00:00").toLocaleDateString("en-US", { weekday: "long" }); const [y,m,dd] = d.split("-"); return `${wd}, ${dd}/${m}/${y}`; };
 
 /* Format minutes into a human-readable duration.
@@ -612,58 +629,106 @@ function DateFilter({ filter, setFilter, customFrom, setCustomFrom, customTo, se
 */
 function LogTimeForm({ user, users = [], addReport }) {
   // Resolve team info
-  const teamName    = user.team || "";
-  /* Look up the lead's name from the users array using the employee's leadId */
+  const teamName = user.team || "";
   const leadUser = users.find(u => u.id === user.leadId);
   const leadName = user.role === "lead" ? user.name : (leadUser?.name || "");
   const teamInfoText = `Team: ${teamName}   |   Lead: ${leadName}`;
 
-  const blank = { project: "", jiraNo: "", task: "", location: "", minutes: "", description: "", date: DEMO_TODAY };
-  const [form, setForm] = useState(blank);
-  const [done, setDone] = useState(false);
+  const blank = { project: "", jiraNo: "", task: "", locations: [], minutes: "", description: "", date: DEMO_TODAY };
+  const [form, setForm]     = useState(blank);
+  const [done, setDone]           = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [formErr, setFormErr]       = useState("");
+  const [locOpen, setLocOpen] = useState(false);
+  const locRef = useRef(null);
+
+  /* Close dropdown on outside click */
+  useEffect(() => {
+    const handler = e => { if (locRef.current && !locRef.current.contains(e.target)) setLocOpen(false); };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
+
+  const isLeave = form.locations.length === 1 && form.locations[0] === "Leave";
+
+  /* Toggle a location in the multi-select. Leave is mutually exclusive. */
+  const toggleLoc = loc => {
+    setForm(f => {
+      const cur = f.locations;
+      if (loc === "Leave") {
+        /* Selecting Leave clears everything else */
+        return { ...f, locations: cur.includes("Leave") ? [] : ["Leave"] };
+      }
+      /* Selecting a normal location clears Leave if present */
+      const without = cur.filter(l => l !== "Leave");
+      return {
+        ...f,
+        locations: without.includes(loc) ? without.filter(l => l !== loc) : [...without, loc],
+      };
+    });
+  };
 
   const inp = { width: "100%", padding: "10px 13px", borderRadius: 8, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 13, outline: "none", boxSizing: "border-box" };
   const lbl = { fontSize: 10, fontWeight: 600, color: C.dim, display: "block", marginBottom: 5, fontFamily: MONO, letterSpacing: ".05em" };
 
-  const [formErr, setFormErr] = useState("");
+  /* Per-location minutes: floor divide total by count */
+  const totalMins   = parseInt(form.minutes) || 0;
+  const locCount    = form.locations.length || 1;
+  const minsPerLoc  = Math.floor(totalMins / locCount);
 
-  const submit = () => {
-    // Validate required fields
-    if (!form.location) { setFormErr("Please select a location."); return; }
-    if (!form.task)     { setFormErr("Please select a task type."); return; }
-    if (!form.description.trim()) { setFormErr("Please enter a description."); return; }
-    const mins = parseInt(form.minutes);
-    if (!form.minutes || isNaN(mins) || mins < 1 || mins > 1440) {
-      setFormErr("Please enter minutes between 1 and 1440."); return;
+  const submit = async () => {
+    if (form.locations.length === 0) { setFormErr("Please select at least one location."); return; }
+    if (!isLeave && !form.task)      { setFormErr("Please select a task type."); return; }
+    if (!form.description.trim())    { setFormErr("Please enter a description."); return; }
+    if (!isLeave) {
+      if (!form.minutes || isNaN(totalMins) || totalMins < 1 || totalMins > 1440) {
+        setFormErr("Please enter total minutes between 1 and 1440."); return;
+      }
     }
     setFormErr("");
-    if (addReport) {
-      addReport({
-        userId:   user.id,
-        userRole: user.role,
-        leadId:   user.leadId || user.id,
-        name:     user.name   || "",
-        email:    user.email  || "",
-        date:     form.date   || DEMO_TODAY,
-        project:  form.project,
-        jiraNo:   form.jiraNo,
-        task:     form.task,
-        location: form.location,
-        startTime: "09:00",
-        endTime:   "17:00",
-        minutes:   mins,
-        description: form.description || "Work logged"
-      });
-    }
+    setSubmitting(true);
+
+    /* Wait for ALL DB inserts to land before showing success.
+       This prevents navigating away while inserts are in-flight,
+       which was causing optimistic records and DB records to
+       coexist and appear as duplicate cards. */
+    try {
+      await Promise.all(
+        form.locations.map(loc =>
+          addReport({
+            userId:      user.id,
+            userRole:    user.role,
+            leadId:      user.leadId || user.id,
+            name:        user.name  || "",
+            email:       user.email || "",
+            date:        form.date  || DEMO_TODAY,
+            project:     isLeave ? "" : form.project,
+            jiraNo:      isLeave ? "" : form.jiraNo,
+            task:        isLeave ? "Leave" : form.task,
+            location:    loc,
+            startTime:   "09:00",
+            endTime:     "17:00",
+            minutes:     isLeave ? 0 : minsPerLoc,
+            description: form.description || (isLeave ? "Leave" : "Work logged"),
+          })
+        )
+      );
+    } catch (_) { /* toast is already shown by addReport on error */ }
+
+    setSubmitting(false);
     setDone(true);
     setTimeout(() => { setDone(false); setForm(blank); }, 1600);
   };
 
+  const locLabel = form.locations.length === 0
+    ? "Select location(s)..."
+    : form.locations.join(", ");
+
   return (
     <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, overflow: "hidden" }}>
-      {/* Header: "Log Time" + user email */}
+      {/* Header */}
       <div style={{ padding: "14px 20px", borderBottom: `1px solid ${C.border}`, background: "linear-gradient(135deg,rgba(59,130,246,.08),rgba(99,102,241,.05))", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ fontFamily: SYNE, fontSize: 14, fontWeight: 700, color: "#0A0A0A" }}>⏱️ Log Time</div>
+        <div style={{ fontFamily: SYNE, fontSize: 14, fontWeight: 700, color: "#0A0A0A" }}>⏱️ Log Time</div>
         <div style={{ textAlign: "right" }}>
           <div style={{ fontSize: 11, fontWeight: 600, color: C.dim, fontFamily: MONO }}>{user?.email || ""}</div>
           <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO }}>{fmtDate(form.date)}</div>
@@ -672,7 +737,7 @@ function LogTimeForm({ user, users = [], addReport }) {
 
       <div style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: 14 }}>
 
-        {/* Row 1  Team Information (wide) + Date (narrow) */}
+        {/* Row 1 — Team Info + Date */}
         <div style={{ display: "grid", gridTemplateColumns: "3fr 2fr", gap: 12, alignItems: "start" }}>
           <div style={{ display: "flex", flexDirection: "column" }}>
             <label style={lbl}>TEAM INFORMATION</label>
@@ -682,97 +747,156 @@ function LogTimeForm({ user, users = [], addReport }) {
           </div>
           <div style={{ display: "flex", flexDirection: "column" }}>
             <label style={lbl}>DATE</label>
-            <input
-              type="date"
-              value={form.date}
-              max={DEMO_TODAY}
-              onChange={e => setForm(f => ({ ...f, date: e.target.value }))}
-              style={{ ...inp, fontFamily: MONO, cursor: "pointer", color: "#0A0A0A", height: 42, boxSizing: "border-box" }}
-            />
+            <input type="date" value={form.date} max={DEMO_TODAY}
+              onChange={e => { if (e.target.value) setForm(f => ({ ...f, date: e.target.value })); }}
+              style={{ ...inp, fontFamily: MONO, cursor: "pointer", color: "#0A0A0A", height: 42, boxSizing: "border-box" }} />
           </div>
         </div>
 
-        {/* Row 2  Location (wide) + Task Type (narrow) */}
-        <div style={{ display: "grid", gridTemplateColumns: "3fr 2fr", gap: 12, alignItems: "start" }}>
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            <label style={lbl}>LOCATION</label>
-            <select
-  value={form.location}
-  onChange={e => setForm(f => ({ ...f, location: e.target.value }))}
-  style={{
-    ...inp,
-    cursor: "pointer",
-    appearance: "none",
-    WebkitAppearance: "none",
-    height: 42,
-    boxSizing: "border-box"
-  }}
->
-  <option value="">Select location...</option>
-  {LOG_LOC_OPTS.map(loc => (
-    <option key={loc} value={loc}>
-      {loc}
-    </option>
-  ))}
-</select>
+        {/* Row 2 — Location multi-select + Task Type */}
+        <div style={{ display: "grid", gridTemplateColumns: isLeave ? "1fr" : "3fr 2fr", gap: 12, alignItems: "start" }}>
+
+          {/* Custom multi-select dropdown */}
+          <div style={{ display: "flex", flexDirection: "column" }} ref={locRef}>
+            <label style={lbl}>LOCATION <span style={{ color: C.accent, fontWeight: 400 }}>(multi-select)</span></label>
+            <div style={{ position: "relative" }}>
+              {/* Trigger */}
+              <div onClick={() => setLocOpen(o => !o)}
+                style={{ ...inp, height: 42, boxSizing: "border-box", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "space-between", userSelect: "none",
+                  border: `1px solid ${form.locations.length > 0 ? C.accent : C.border}`,
+                  background: form.locations.length > 0 ? "rgba(59,130,246,.06)" : "#FAF7F4" }}>
+                <span style={{ fontSize: 12, color: form.locations.length > 0 ? C.accent : C.muted, fontFamily: MONO, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {locLabel}
+                </span>
+                <span style={{ fontSize: 10, color: C.muted, marginLeft: 6, flexShrink: 0 }}>{locOpen ? "▲" : "▼"}</span>
+              </div>
+
+              {/* Dropdown panel */}
+              {locOpen && (
+                <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, right: 0, zIndex: 50,
+                  background: C.card, border: `1px solid ${C.border}`, borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,.12)", overflowY: "auto", maxHeight: 220 }}>
+                  {LOG_LOC_OPTS.map(loc => {
+                    const checked = form.locations.includes(loc);
+                    const isLv    = loc === "Leave";
+                    const disabledByLeave = !isLv && form.locations.includes("Leave");
+                    const disabledByOther = isLv && form.locations.length > 0 && !form.locations.includes("Leave");
+                    const disabled = disabledByLeave || disabledByOther;
+                    return (
+                      <div key={loc} onClick={() => !disabled && toggleLoc(loc)}
+                        style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 14px",
+                          cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.35 : 1,
+                          background: checked ? (isLv ? "rgba(245,158,11,.08)" : "rgba(59,130,246,.07)") : "transparent",
+                          borderBottom: `1px solid ${C.border}` }}
+                        onMouseEnter={e => { if (!disabled && !checked) e.currentTarget.style.background = "#F5F1EC"; }}
+                        onMouseLeave={e => { e.currentTarget.style.background = checked ? (isLv ? "rgba(245,158,11,.08)" : "rgba(59,130,246,.07)") : "transparent"; }}>
+                        <div style={{ width: 16, height: 16, borderRadius: 4, border: `2px solid ${checked ? (isLv ? C.amber : C.accent) : C.border2}`,
+                          background: checked ? (isLv ? C.amber : C.accent) : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                          {checked && <span style={{ color: "#fff", fontSize: 10, lineHeight: 1 }}>✓</span>}
+                        </div>
+                        <span style={{ fontSize: 12, color: checked ? (isLv ? C.amber : C.accent) : "#0A0A0A", fontFamily: MONO, fontWeight: checked ? 600 : 400 }}>
+                          {loc}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Selected chips */}
+            {form.locations.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 7 }}>
+                {form.locations.map(loc => (
+                  <span key={loc} onClick={() => toggleLoc(loc)}
+                    style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "3px 9px", borderRadius: 20,
+                      background: loc === "Leave" ? "rgba(245,158,11,.12)" : "rgba(59,130,246,.1)",
+                      border: `1px solid ${loc === "Leave" ? C.amber + "50" : C.accent + "40"}`,
+                      fontSize: 11, color: loc === "Leave" ? C.amber : C.accent, fontFamily: MONO, cursor: "pointer" }}>
+                    {loc} <span style={{ fontSize: 10, opacity: .7 }}>×</span>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            <label style={lbl}>TASK TYPE</label>
-            <select
-              value={form.task}
-              onChange={e => setForm(f => ({ ...f, task: e.target.value }))}
-              style={{ ...inp, cursor: "pointer", appearance: "none", WebkitAppearance: "none", height: 42, boxSizing: "border-box" }}
-            >
-              <option value="">Select task type...</option>
-              {TASK_OPTS.map(t => (
-                <option key={t} value={t}>{TICO[t] || ""} {t}</option>
-              ))}
-            </select>
-          </div>
+
+          {/* Task Type — hidden for Leave */}
+          {!isLeave && (
+            <div style={{ display: "flex", flexDirection: "column" }}>
+              <label style={lbl}>TASK TYPE</label>
+              <select value={form.task} onChange={e => setForm(f => ({ ...f, task: e.target.value }))}
+                style={{ ...inp, cursor: "pointer", appearance: "none", WebkitAppearance: "none", height: 42, boxSizing: "border-box" }}>
+                <option value="">Select task type...</option>
+                {TASK_OPTS.map(t => <option key={t} value={t}>{TICO[t] || ""} {t}</option>)}
+              </select>
+            </div>
+          )}
         </div>
 
-        {/* Row 3  Project (wide) + Minutes (narrow) */}
-        <div style={{ display: "grid", gridTemplateColumns: "2fr 1.4fr 1.2fr", gap: 12, alignItems: "start" }}>
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            <label style={lbl}>PROJECT <span style={{ color: C.muted, fontWeight: 400 }}>(optional)</span></label>
-            <input type="text" placeholder="e.g. Platform Migration..." value={form.project} onChange={e => setForm(f => ({ ...f, project: e.target.value }))} style={{ ...inp, height: 42, boxSizing: "border-box" }} />
-          </div>
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            <label style={lbl}>JIRA NO <span style={{ color: C.muted, fontWeight: 400 }}>(optional)</span></label>
-            <input type="text" placeholder="e.g. ABC-123" value={form.jiraNo} onChange={e => setForm(f => ({ ...f, jiraNo: e.target.value }))} style={{ ...inp, height: 42, boxSizing: "border-box" }} />
-          </div>
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            <label style={lbl}>MINUTES <span style={{ color: C.muted, fontWeight: 400 }}>(max 1440)</span></label>
-            <input
-              type="number"
-              placeholder="0  1440"
-              value={form.minutes}
-              min="1"
-              max="1440"
-              onChange={e => {
-                const val = e.target.value;
-                if (val === "" || (parseInt(val) >= 1 && parseInt(val) <= 1440)) setForm(f => ({ ...f, minutes: val }));
-              }}
-              style={{ ...inp, color: form.minutes ? (parseInt(form.minutes) > 1440 ? C.red : C.green) : "#0A0A0A", height: 42, boxSizing: "border-box" }}
-            />
-          </div>
-        </div>
-
-        {/* Row 4  Description (full width) */}
-        <div>
-          <label style={lbl}>DESCRIPTION</label>
-          <textarea rows={3} placeholder="What did you work on?" value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} style={{ ...inp, resize: "vertical", lineHeight: 1.5 }} />
-        </div>
-
-        {/* Submit */}
-        {formErr && (
-          <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(239,68,68,.08)", border: `1px solid ${C.red}30`, fontSize: 11, color: C.red, fontFamily: MONO }}>
-             {formErr}
+        {/* Leave notice */}
+        {isLeave && (
+          <div style={{ padding: "10px 14px", borderRadius: 8, background: "rgba(245,158,11,.08)", border: `1px solid ${C.amber}40`, fontSize: 11, color: C.amber, fontFamily: MONO }}>
+            🏖️ Leave selected — only Date and Description are required.
           </div>
         )}
-        <button onClick={submit} disabled={done}
-          style={{ padding: "12px", borderRadius: 9, border: "none", background: done ? C.green : GRAD_ACC, color: "#fff", fontSize: 13, fontWeight: 700, fontFamily: SYNE, cursor: "pointer", transition: "all .3s", display: "flex", alignItems: "center", justifyContent: "center", gap: 7 }}>
-          {done ? "  Logged Successfully!" : "  Submit Report"}
+
+        {/* Multi-location split preview */}
+        {!isLeave && form.locations.length > 1 && totalMins > 0 && (
+          <div style={{ padding: "9px 14px", borderRadius: 8, background: "rgba(59,130,246,.06)", border: `1px solid ${C.accent}30`, fontSize: 11, color: C.accent, fontFamily: MONO }}>
+            ⚡ {form.locations.length} locations × {minsPerLoc} min each = {form.locations.length * minsPerLoc} min total
+            {form.locations.length * minsPerLoc < totalMins && ` (${totalMins - form.locations.length * minsPerLoc} min remainder dropped)`}
+          </div>
+        )}
+
+        {/* Row 3 — Project + Jira + Minutes (hidden for Leave) */}
+        {!isLeave && (
+          <div style={{ display: "grid", gridTemplateColumns: "2fr 1.4fr 1.2fr", gap: 12, alignItems: "start" }}>
+            <div style={{ display: "flex", flexDirection: "column" }}>
+              <label style={lbl}>PROJECT <span style={{ color: C.muted, fontWeight: 400 }}>(optional)</span></label>
+              <input type="text" placeholder="e.g. Platform Migration..." value={form.project}
+                onChange={e => setForm(f => ({ ...f, project: e.target.value }))} style={{ ...inp, height: 42, boxSizing: "border-box" }} />
+            </div>
+            <div style={{ display: "flex", flexDirection: "column" }}>
+              <label style={lbl}>JIRA NO <span style={{ color: C.muted, fontWeight: 400 }}>(optional)</span></label>
+              <input type="text" placeholder="e.g. ABC-123" value={form.jiraNo}
+                onChange={e => setForm(f => ({ ...f, jiraNo: e.target.value }))} style={{ ...inp, height: 42, boxSizing: "border-box" }} />
+            </div>
+            <div style={{ display: "flex", flexDirection: "column" }}>
+              <label style={lbl}>MINUTES <span style={{ color: C.muted, fontWeight: 400 }}>(total)</span></label>
+              <input type="number" placeholder="0–1440" value={form.minutes} min="1" max="1440"
+                onChange={e => {
+                  const val = e.target.value;
+                  if (val === "" || (parseInt(val) >= 1 && parseInt(val) <= 1440)) setForm(f => ({ ...f, minutes: val }));
+                }}
+                style={{ ...inp, color: form.minutes ? (parseInt(form.minutes) > 1440 ? C.red : C.green) : "#0A0A0A", height: 42, boxSizing: "border-box" }} />
+            </div>
+          </div>
+        )}
+
+        {/* Row 4 — Description */}
+        <div>
+          <label style={lbl}>DESCRIPTION</label>
+          <textarea rows={3} placeholder="What did you work on?" value={form.description}
+            onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
+            style={{ ...inp, resize: "vertical", lineHeight: 1.5 }} />
+        </div>
+
+        {/* Error */}
+        {formErr && (
+          <div style={{ padding: "8px 12px", borderRadius: 7, background: "rgba(239,68,68,.08)", border: `1px solid ${C.red}30`, fontSize: 11, color: C.red, fontFamily: MONO }}>
+            {formErr}
+          </div>
+        )}
+
+        {/* Submit */}
+        <button onClick={submit} disabled={done || submitting}
+          style={{ padding: "12px", borderRadius: 9, border: "none", background: done ? C.green : GRAD_ACC, color: "#fff", fontSize: 13, fontWeight: 700, fontFamily: SYNE, cursor: (done || submitting) ? "not-allowed" : "pointer", transition: "all .3s", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, opacity: submitting ? 0.75 : 1 }}>
+          {done
+            ? "✓ Logged Successfully!"
+            : submitting
+              ? `Saving${form.locations.length > 1 ? ` ${form.locations.length} reports` : ""}…`
+              : form.locations.length > 1
+                ? `⚡ Submit ${form.locations.length} Reports`
+                : "Submit Report"}
         </button>
       </div>
     </div>
@@ -781,9 +905,12 @@ function LogTimeForm({ user, users = [], addReport }) {
 
 /*  REPORTS TABLE  */
 function ReportsTable({ reports, users = [], title = "📋 Work Reports", showReporter = true, onEdit }) {
-  const rows = useMemo(() => reports
-    .sort((a, b) => b.date.localeCompare(a.date))
-  , [reports]);
+  const rows = useMemo(() => reports.sort((a, b) => b.date.localeCompare(a.date)), [reports]);
+
+  const TH = { padding: "10px 14px", textAlign: "left", fontSize: 10, fontWeight: 700,
+               color: C.muted, fontFamily: MONO, letterSpacing: ".06em", whiteSpace: "nowrap",
+               background: "#F5F1EC", borderBottom: `2px solid ${C.border}` };
+  const TD = { padding: "10px 14px", fontSize: 11, verticalAlign: "middle" };
 
   return (
     <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 14, overflow: "hidden" }}>
@@ -791,50 +918,83 @@ function ReportsTable({ reports, users = [], title = "📋 Work Reports", showRe
         <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A", flex: 1 }}>{title}</div>
         <span style={{ fontSize: 11, color: C.muted, fontFamily: MONO }}>{rows.length} entries</span>
       </div>
+
       <div style={{ overflowX: "auto", maxHeight: 400, overflowY: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
           <thead style={{ position: "sticky", top: 0, zIndex: 2 }}>
-            <tr style={{ background: "#F5F1EC" }}>
-              {["Date", showReporter && "Reporter", "Project", "Task", "Location", "Min", onEdit && ""].filter(Boolean).map(h => (
-                <th key={h} style={{ padding: "8px 12px", textAlign: "left", fontSize: 10, fontWeight: 600, color: C.muted, fontFamily: MONO, letterSpacing: ".05em", whiteSpace: "nowrap" }}>{h.toUpperCase()}</th>
-              ))}
+            <tr>
+              <th style={{ ...TH, width: "10%" }}>DATE</th>
+              {showReporter && <th style={{ ...TH, width: "18%" }}>REPORTER</th>}
+              <th style={{ ...TH, width: "22%" }}>PROJECT</th>
+              <th style={{ ...TH, width: "22%" }}>TASK</th>
+              <th style={{ ...TH, width: "16%" }}>LOCATION</th>
+              <th style={{ ...TH, width: "12%", textAlign: "right" }}>MIN</th>
             </tr>
           </thead>
+
           <tbody>
             {rows.map((r, i) => {
-              /* Primary lookup by userId; fall back to email match so the
-                 reporter column is never blank when userId ended up as an
-                 email string (edge-case from dbLoadReports fallback path). */
               const person = users.find(u => u.id === r.userId)
                 || (r.email ? users.find(u => (u.email || "").toLowerCase() === r.email.toLowerCase()) : null);
               return (
-                <tr key={r.id} style={{ borderTop: `1px solid ${C.border}` }}>
-                  <td style={{ padding: "9px 12px", fontSize: 11, color: C.muted, fontFamily: MONO, whiteSpace: "nowrap" }}>{fmtDate(r.date)}</td>
-                  {showReporter && <td style={{ padding: "9px 12px" }}>
-                    {person && <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                      <Avatar initials={person.avatar || getInitials(person.name)} index={i} size={24} radius={6} />
-                      <div>
-                        <div style={{ fontSize: 11, fontWeight: 600, color: "#0A0A0A" }}>{person.name}</div>
-                        <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, textTransform: "capitalize" }}>{r.userRole}</div>
-                      </div>
-                    </div>}
-                  </td>}
-                  <td style={{ padding: "9px 12px", fontSize: 11, color: C.dim, maxWidth: 130, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.project || ""}</td>
-                  <td style={{ padding: "9px 12px" }}><span style={{ fontSize: 10, padding: "2px 7px", borderRadius: 5, background: "#1E293B", color: C.dim, fontFamily: MONO }}>{r.task || ""}</span></td>
-                  <td style={{ padding: "9px 12px", fontSize: 11, color: C.muted }}>{r.location}</td>
-                  <td style={{ padding: "9px 12px", fontSize: 11, fontWeight: 600, color: C.dim, fontFamily: MONO }}>{r.minutes}m</td>
+                <tr key={r.id} style={{ borderTop: `1px solid ${C.border}` }}
+                  onMouseEnter={e => e.currentTarget.style.background = "#FDFAF7"}
+                  onMouseLeave={e => e.currentTarget.style.background = ""}>
+
+                  <td style={{ ...TD, color: C.muted, fontFamily: MONO, whiteSpace: "nowrap" }}>
+                    {fmtDate(r.date)}
+                  </td>
+
+                  {showReporter && (
+                    <td style={TD}>
+                      {person && (
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <Avatar initials={person.avatar || getInitials(person.name)} index={i} size={26} radius={6} />
+                          <div>
+                            <div style={{ fontSize: 11, fontWeight: 600, color: "#0A0A0A", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{person.name}</div>
+                            <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, textTransform: "capitalize", marginTop: 1 }}>{r.userRole}</div>
+                          </div>
+                        </div>
+                      )}
+                    </td>
+                  )}
+
+                  <td style={{ ...TD, color: C.dim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {r.project || <span style={{ color: C.border2 }}>—</span>}
+                  </td>
+
+                  <td style={TD}>
+                    <span style={{ display: "inline-block", fontSize: 10, padding: "3px 10px", borderRadius: 5,
+                                   background: "#1E293B", color: "#E2E8F0", fontFamily: MONO, whiteSpace: "nowrap",
+                                   maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {r.task || "—"}
+                    </span>
+                  </td>
+
+                  <td style={{ ...TD, color: C.muted, fontFamily: MONO, whiteSpace: "nowrap" }}>
+                    {r.location || "—"}
+                  </td>
+
+                  <td style={{ ...TD, textAlign: "right", fontWeight: 700, color: C.dim, fontFamily: MONO, whiteSpace: "nowrap" }}>
+                    {r.minutes}m
+                  </td>
+
                   {onEdit && (
-                    <td style={{ padding: "9px 12px" }}>
+                    <td style={{ ...TD, textAlign: "center" }}>
                       {isReportEditable(r.date)
-                        ? <button onClick={() => onEdit(r)} style={{ padding: "3px 9px", borderRadius: 5, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 10, cursor: "pointer", fontFamily: MONO }}> Edit</button>
-                        : <span style={{ fontSize: 10, color: C.muted, fontFamily: MONO, padding: "3px 9px" }}> Locked</span>
-                      }
+                        ? <button onClick={() => onEdit(r)} style={{ padding: "3px 10px", borderRadius: 5, border: `1px solid ${C.border}`, background: "transparent", color: C.muted, fontSize: 10, cursor: "pointer", fontFamily: MONO }}>Edit</button>
+                        : <span style={{ fontSize: 10, color: C.border2, fontFamily: MONO }}>Locked</span>}
                     </td>
                   )}
                 </tr>
               );
             })}
-            {rows.length === 0 && <tr><td colSpan="8" style={{ padding: "32px", textAlign: "center", color: C.muted, fontSize: 12 }}>No reports found for this period</td></tr>}
+            {rows.length === 0 && (
+              <tr><td colSpan={showReporter ? (onEdit ? 7 : 6) : (onEdit ? 6 : 5)}
+                style={{ padding: "40px", textAlign: "center", color: C.muted, fontSize: 12, fontFamily: MONO }}>
+                No reports found for this period
+              </td></tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -1071,7 +1231,7 @@ function AdminDashboard({ user, reports, users }) {
     <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 20 }}>
       <div style={{ background: "linear-gradient(135deg,rgba(245,158,11,.1),rgba(239,68,68,.07))", border: `1px solid ${C.border}`, borderRadius: 14, padding: "20px 26px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <div>
-          <div style={{ fontFamily: SYNE, fontSize: 21, fontWeight: 700, color: "#0A0A0A" }}>Good morning, {user.name.split(" ")[0]}! </div>
+          <div style={{ fontFamily: SYNE, fontSize: 21, fontWeight: 700, color: "#0A0A0A" }}>{getGreeting()}, {user.name.split(" ")[0]}!</div>
           <div style={{ fontSize: 13, color: C.muted, marginTop: 4 }}>Here's your complete organizational overview for {fmtDay(DEMO_TODAY)}.</div>
         </div>
         <div style={{ fontSize: 52 }}>🏢</div>
@@ -2758,7 +2918,7 @@ function SettingsPage({ user, role, users, setUsers, setUser }) {
                 <input type={showPwCurrent ? "text" : "password"} placeholder="Enter your current password" value={pwForm.current}
                   onChange={e => setPwForm(f => ({ ...f, current: e.target.value }))}
                   style={{ ...inp, paddingRight: 36 }} />
-                <button onClick={() => setShowPwCurrent(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showPwCurrent ? "🙈" : "👁️"}</button>
+                <button onClick={() => setShowPwCurrent(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showPwCurrent ? <EyeOffIcon /> : <EyeIcon />}</button>
               </div>
               <button onClick={openForgot}
                 style={{ background: "none", border: "none", color: C.accent, fontSize: 11, cursor: "pointer", fontFamily: MONO, marginTop: 6, padding: 0, textDecoration: "underline" }}>
@@ -2771,7 +2931,7 @@ function SettingsPage({ user, role, users, setUsers, setUser }) {
                 <input type={showPwNext ? "text" : "password"} placeholder="At least 6 characters" value={pwForm.next}
                   onChange={e => setPwForm(f => ({ ...f, next: e.target.value }))}
                   style={{ ...inp, paddingRight: 36 }} />
-                <button onClick={() => setShowPwNext(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showPwNext ? "🙈" : "👁️"}</button>
+                <button onClick={() => setShowPwNext(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showPwNext ? <EyeOffIcon /> : <EyeIcon />}</button>
               </div>
             </div>
             <div>
@@ -2780,7 +2940,7 @@ function SettingsPage({ user, role, users, setUsers, setUser }) {
                 <input type={showPwConfirm ? "text" : "password"} placeholder="Re-enter new password" value={pwForm.confirm}
                   onChange={e => setPwForm(f => ({ ...f, confirm: e.target.value }))}
                   style={{ ...inp, paddingRight: 36 }} />
-                <button onClick={() => setShowPwConfirm(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showPwConfirm ? "🙈" : "👁️"}</button>
+                <button onClick={() => setShowPwConfirm(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showPwConfirm ? <EyeOffIcon /> : <EyeIcon />}</button>
               </div>
             </div>
             {pwErr && (
@@ -2854,7 +3014,7 @@ function SettingsPage({ user, role, users, setUsers, setUser }) {
                       <input type={showFpNew ? "text" : "password"} placeholder="At least 6 characters" value={fpNew}
                         onChange={e => setFpNew(e.target.value)}
                         style={{ ...inp, paddingRight: 36 }} />
-                      <button onClick={() => setShowFpNew(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showFpNew ? "🙈" : "👁️"}</button>
+                      <button onClick={() => setShowFpNew(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showFpNew ? <EyeOffIcon /> : <EyeIcon />}</button>
                     </div>
                   </div>
                   <div>
@@ -2864,7 +3024,7 @@ function SettingsPage({ user, role, users, setUsers, setUser }) {
                         onChange={e => setFpConfirm(e.target.value)}
                         onKeyDown={e => e.key === "Enter" && handleFpReset()}
                         style={{ ...inp, paddingRight: 36 }} />
-                      <button onClick={() => setShowFpConfirm(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showFpConfirm ? "🙈" : "👁️"}</button>
+                      <button onClick={() => setShowFpConfirm(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showFpConfirm ? <EyeOffIcon /> : <EyeIcon />}</button>
                     </div>
                   </div>
                   {fpErr && <div style={{ background: "rgba(239,68,68,.1)", border: `1px solid ${C.red}35`, borderRadius: 7, padding: "8px 12px", fontSize: 11, color: C.red }}> {fpErr}</div>}
@@ -3376,6 +3536,12 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, currentUser, onCl
   const crossTeam = [...selMembers].map(id => users.find(u => u.id === id)).filter(m => m && m.team && m.team !== newTeamName.trim());
   const toggleMember = id => setSelMembers(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
 
+  /* Resolve which lead owns the currently-selected team.
+     "All Teams" is treated as "no team / no lead" — resets both fields. */
+  const isNoTeam    = !form.team || form.team === "All Teams";
+  const resolvedLead = isNoTeam ? null : (users.find(u => u.role === "lead" && u.team === form.team) || null);
+  const teamChanged  = form.team !== (editedUser.team || "");
+
   /*  Save basic edits  */
   const save = async () => {
     if (!form.name.trim() || !form.email.trim()) { setErr("Name and email are required"); return; }
@@ -3388,8 +3554,7 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, currentUser, onCl
       if (!PW_REGEX.test(form.password.trim())) { setErr(PW_ERR_CHR); return; }
       await dbUpdatePassword(editedUser.id, form.password.trim()).catch(console.warn);
     }
-    /* If email or name changed, use the dedicated profile endpoint (plain UPDATE)
-       instead of relying on the sync MERGE which can fail on FK CASCADE.         */
+    /* If email or name changed, use the dedicated profile endpoint (plain UPDATE) */
     const emailChanged = form.email.trim().toLowerCase() !== editedUser.email.toLowerCase();
     const nameChanged  = form.name.trim() !== editedUser.name;
     if (emailChanged || nameChanged) {
@@ -3405,8 +3570,16 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, currentUser, onCl
         return;
       }
     }
+    /* Auto-assign leadId based on the selected team's lead.
+       "All Teams" or empty team → clear leadId entirely. */
+    const newLeadId  = isNoTeam ? "" : (resolvedLead ? resolvedLead.id : "");
+    const savedTeam  = isNoTeam ? "All Teams" : form.team;
     const { password: _pw, ...safeForm } = form;
-    setUsers(prev => prev.map(u => u.id === editedUser.id ? { ...u, ...safeForm, email: form.email.trim().toLowerCase(), name: form.name.trim() } : u));
+    setUsers(prev => prev.map(u =>
+      u.id === editedUser.id
+        ? { ...u, ...safeForm, team: savedTeam, email: form.email.trim().toLowerCase(), name: form.name.trim(), leadId: newLeadId }
+        : u
+    ));
     setDone(true); setTimeout(() => onClose(), 900);
   };
 
@@ -3497,7 +3670,7 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, currentUser, onCl
                 style={{ ...inp, paddingRight: 38 }}
               />
               <button onClick={() => setShowPw(p => !p)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "transparent", border: "none", color: C.muted, cursor: "pointer", fontSize: 15, padding: 2, lineHeight: 1 }}>
-                {showPw ? "🙈" : "👁️"}
+                {showPw ? <EyeOffIcon /> : <EyeIcon />}
               </button>
             </div>
             <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginTop: 4 }}>
@@ -3508,9 +3681,18 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, currentUser, onCl
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
             <div>
               <div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>TEAM</div>
-              {isAdmin
-                ? <select value={form.team} onChange={e => setForm(f => ({ ...f, team: e.target.value }))} style={inp}>{[...new Set(users.map(u => u.team).filter(Boolean))].sort().map(t => <option key={t}>{t}</option>)}</select>
-                : <div style={{ ...inp, color: C.dim, display: "flex", alignItems: "center" }}>{form.team}</div>}
+              {isAdmin ? (
+                <div>
+                  <select value={form.team} onChange={e => setForm(f => ({ ...f, team: e.target.value }))} style={inp}>
+                    <option value="All Teams">All Teams (no lead)</option>
+                    {[...new Set(users.filter(u => u.role === "lead").map(u => u.team).filter(Boolean))].sort().map(t => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                  {/* Lead assignment preview */}
+                  <div style={{ marginTop: 5, fontSize: 10, fontFamily: MONO, color: resolvedLead ? C.green : C.muted }}>
+                    {resolvedLead ? `↳ Will be assigned to: ${resolvedLead.name}` : "↳ No lead assigned"}
+                  </div>
+                </div>
+              ) : <div style={{ ...inp, color: C.dim, display: "flex", alignItems: "center" }}>{form.team}</div>}
             </div>
             <div><div style={{ fontSize: 9, color: C.dim, fontFamily: MONO, marginBottom: 4 }}>POSITION</div><input type="text" value={form.pos} onChange={e => setForm(f => ({ ...f, pos: e.target.value }))} style={inp} /></div>
           </div>
@@ -3879,7 +4061,7 @@ function CreateUserPage({ role, user, users, setUsers, setPage }) {
               <label style={lbl}>PASSWORD * (min 6 chars)</label>
               <div style={{ position: "relative" }}>
                 <input type={showPw ? "text" : "password"} value={form.password} onChange={e => setForm(f => ({ ...f, password: e.target.value }))} style={{ ...inp, paddingRight: 36 }} />
-                <button onClick={() => setShowPw(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showPw ? "🙈" : "👁️"}</button>
+                <button onClick={() => setShowPw(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showPw ? <EyeOffIcon /> : <EyeIcon />}</button>
               </div>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
@@ -4225,6 +4407,9 @@ function ManageUsersPage({ role, user, users, setUsers, setPage, reports = [] })
   );
 }
 
+/* VGL logo — module-level so both Sidebar and LoginPage can use it */
+const VGL_LOGO = "data:image/jpeg;base64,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";
+
 /*  SIDEBAR  */
 function Sidebar({ role, page, setPage, collapsed, setCollapsed, user, onLogout }) {
   const adminMenu = [
@@ -4304,6 +4489,12 @@ function Sidebar({ role, page, setPage, collapsed, setCollapsed, user, onLogout 
         })}
       </nav>
 
+      {/* VGL logo at the bottom of the sidebar */}
+      <div style={{ padding: collapsed ? "12px 8px" : "12px 14px", borderTop: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: collapsed ? "center" : "flex-start" }}>
+        <img src={VGL_LOGO} alt="Vaibhav Global Limited"
+          style={{ height: collapsed ? 22 : 28, width: "auto", objectFit: "contain", display: "block", opacity: 0.85, transition: "height .22s ease" }} />
+      </div>
+
     </aside>
   );
 }
@@ -4366,8 +4557,8 @@ function LoginPage({ onLogin, users }) {
   const [form, setForm] = useState({ email: "", password: "" });
   const [loading, setLoading] = useState(false); const [err, setErr] = useState("");
   const [showPw, setShowPw] = useState(false);
-  const DEMO_CREDS = [];   // credentials managed via admin portal
-  const VGL_LOGO = "data:image/jpeg;base64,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";
+  const DEMO_CREDS = [];   // credentials managed via admin portal — VGL_LOGO is module-level
+  const _unused = "data:image/jpeg;base64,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";
   const inp = { width: "100%", padding: "10px 13px", borderRadius: 8, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 13, outline: "none", boxSizing: "border-box" };
 
   const login = async () => {
@@ -4414,7 +4605,7 @@ function LoginPage({ onLogin, users }) {
             <div style={{ fontSize: 9, fontWeight: 600, color: C.dim, marginBottom: 5, fontFamily: MONO, letterSpacing: ".05em" }}>PASSWORD</div>
             <div style={{ position: "relative" }}>
               <input type={showPw ? "text" : "password"} placeholder="" value={form.password} onChange={e => setForm(p => ({ ...p, password: e.target.value }))} style={{ ...inp, paddingRight: 36 }} onKeyDown={e => e.key === "Enter" && login()} />
-              <button onClick={() => setShowPw(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showPw ? "🙈" : "👁️"}</button>
+              <button onClick={() => setShowPw(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showPw ? <EyeOffIcon /> : <EyeIcon />}</button>
             </div>
           </div>
 
@@ -4504,18 +4695,20 @@ export default function App() {
   /*  SQL row-count badge  */
   const [csvRows, setCsvRows] = useState(0);
 
-  /*  On mount: load users from SQL, then load reports  */
-  useEffect(() => {
+  /*  Fetch fresh users + reports from SQL  called on mount and on every page navigation  */
+  const refreshData = useCallback(() => {
     dbLoadUsers().then(dbUsers => {
       const activeUsers = dbUsers.length > 0 ? dbUsers : [];
       if (dbUsers.length > 0) setUsers(dbUsers);
-      /* No auto-seeding  users are created only by admins/leads via the portal */
       return dbLoadReports(activeUsers);
     }).then(loaded => {
       if (loaded.length > 0) setReports(loaded);
       return dbGetRowCount();
     }).then(setCsvRows).catch(console.warn);
   }, []);
+
+  /*  On mount: initial load  */
+  useEffect(() => { refreshData(); }, [refreshData]);
 
   /* Track the highest user count we've ever seen from the DB  used as a
      floor so dbSyncUsers is never called with fewer users than we know exist. */
@@ -4610,14 +4803,49 @@ export default function App() {
     localStorage.setItem("wp_page", landingPage);
     setUser(u); setRole(u.role); setPage(landingPage);
   };
-  const handleLogout = () => {
+  const handleLogout = useCallback(() => {
     localStorage.removeItem("wp_session");
     localStorage.removeItem("wp_page");
+    localStorage.removeItem("wp_session_ts");
     setUser(null); setRole(null); setPage("dashboard"); setReadIds(new Set());
-  };
+  }, []);
+
+  /* ── Security: auto-logout after 30 min of inactivity ── */
+  const IDLE_TIMEOUT = 30 * 60 * 1000; // 30 minutes
+  useEffect(() => {
+    if (!user) return;
+    let timer;
+    const resetTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        console.log("[WorkPulse] Session expired due to inactivity");
+        handleLogout();
+      }, IDLE_TIMEOUT);
+    };
+    const events = ["mousedown", "keydown", "scroll", "touchstart"];
+    events.forEach(e => window.addEventListener(e, resetTimer));
+    resetTimer();
+    return () => {
+      clearTimeout(timer);
+      events.forEach(e => window.removeEventListener(e, resetTimer));
+    };
+  }, [user, handleLogout]);
+
+  /* ── Security: validate session hasn't been tampered with on tab focus ── */
+  useEffect(() => {
+    if (!user) return;
+    const onFocus = () => {
+      try {
+        const stored = JSON.parse(localStorage.getItem("wp_session") || "null");
+        if (!stored || stored.id !== user.id) handleLogout();
+      } catch (_) { handleLogout(); }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [user, handleLogout]);
 
   /* Persist page navigation so refresh lands on the same page */
-  const handleSetPage = p => { localStorage.setItem("wp_page", p); setPage(p); };
+  const handleSetPage = p => { localStorage.setItem("wp_page", p); setPage(p); refreshData(); };
 
   if (!user) return <LoginPage onLogin={handleLogin} users={users} />;
 
