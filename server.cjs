@@ -35,9 +35,13 @@ app.use((req, res, next) => {
   }
   /* Content Security Policy */
   res.setHeader("Content-Security-Policy",
-    "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
-    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
-    "font-src 'self' data:; connect-src 'self' http://localhost:* https://timezen.vglgroup.com; " +
+    "default-src 'self'; " +
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com; " +
+    "style-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; " +
+    "img-src 'self' data: blob:; " +
+    "font-src 'self' data:; " +
+    "connect-src 'self' http://localhost:* https://timezen.vglgroup.com https://challenges.cloudflare.com; " +
+    "frame-src https://challenges.cloudflare.com; " +
     "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
   );
   /* Restrict browser features */
@@ -929,15 +933,48 @@ app.post("/api/auth/seed-admin", async (req, res) => {
   }
 });
 
+/* ── Cloudflare Turnstile verification ── */
+async function verifyTurnstile(token, remoteip) {
+  if (!token) return false;
+  const body = new URLSearchParams({
+    secret:   process.env.TURNSTILE_SECRET_KEY,
+    response: token,
+    remoteip: remoteip || "",
+  });
+  try {
+    const res  = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method:  "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body:    body.toString(),
+    });
+    const data = await res.json();
+    return data.success === true;
+  } catch (e) {
+    console.error("[WorkPulse] Turnstile verify error:", e.message);
+    return false;
+  }
+}
 
 /* POST /api/auth/login
    Validates email + plain-text password against the bcrypt hash
    stored in the DB.  Returns the user record (without password)
    on success, or 401 on failure.                                */
 app.post("/api/auth/login", async (req, res) => {
-  const { email, password } = req.body;
+  const { email, password, turnstileToken } = req.body;
   if (!email || !password) return res.status(400).json({ error: "email and password required" });
 
+  /* Verify Cloudflare Turnstile token before doing anything else */
+  let turnstileOk = false;
+  try {
+    const ip = req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.socket.remoteAddress;
+    turnstileOk = await verifyTurnstile(turnstileToken, ip);
+  } catch (turnstileErr) {
+    console.error("[WorkPulse] Turnstile verification threw:", turnstileErr.message);
+    return res.status(503).json({ error: "Security check service unavailable. Please try again later." });
+  }
+  if (!turnstileOk) {
+    return res.status(403).json({ error: "Security check failed. Please try again." });
+  }
   try {
     const p      = await getPool();
     const result = await p.request()
