@@ -406,11 +406,11 @@ async function dbChangePassword(id, currentPassword, newPassword) {
 }
 
 /* Server-side login  validates against bcrypt hash in DB */
-async function dbServerLogin(email, password) {
+async function dbServerLogin(email, password, turnstileToken) {
   const res = await fetch(`${API_BASE}/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, turnstileToken }),
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -4557,6 +4557,7 @@ function LoginPage({ onLogin, users }) {
   const [form, setForm] = useState({ email: "", password: "" });
   const [loading, setLoading] = useState(false); const [err, setErr] = useState("");
   const [showPw, setShowPw] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState(null);
   const DEMO_CREDS = [];   // credentials managed via admin portal — VGL_LOGO is module-level
   const _unused = "data:image/jpeg;base64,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";
   const inp = { width: "100%", padding: "10px 13px", borderRadius: 8, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 13, outline: "none", boxSizing: "border-box" };
@@ -4564,9 +4565,10 @@ function LoginPage({ onLogin, users }) {
   const login = async () => {
     setErr("");
     if (!form.email.trim() || !form.password.trim()) { setErr("Enter email and password"); return; }
+    if (!turnstileToken) { setErr("Please complete the security check."); return; }
     setLoading(true);
     try {
-      const { user: found } = await dbServerLogin(form.email.trim(), form.password.trim());
+      const { user: found } = await dbServerLogin(form.email.trim(), form.password.trim(), turnstileToken);
       if (found) onLogin(found);
       else { setErr("Invalid email or password."); setLoading(false); }
     } catch (e) {
@@ -4574,7 +4576,33 @@ function LoginPage({ onLogin, users }) {
       setLoading(false);
     }
   };
+  // Turnstile callbacks (set on window so Cloudflare script can call them)
+  const turnstileRef = useRef(null);
 
+  useEffect(() => {
+    // Wait until the Turnstile script is fully loaded
+    const renderWidget = () => {
+      if (turnstileRef.current && window.turnstile) {
+        window.turnstile.render(turnstileRef.current, {
+          sitekey: import.meta.env.VITE_TURNSTILE_SITE_KEY,
+          callback: (token) => setTurnstileToken(token),
+          "expired-callback": () => setTurnstileToken(null),
+          "error-callback": () => setTurnstileToken(null),
+        });
+      }
+    };
+
+    // If the script already loaded, render immediately
+    if (window.turnstile) {
+      renderWidget();
+    } else {
+      // Otherwise wait for the script to finish loading
+      const script = document.querySelector(
+        'script[src*="challenges.cloudflare.com/turnstile"]'
+      );
+      if (script) script.addEventListener("load", renderWidget);
+    }
+  }, []);
   return (
     <div style={{ width: "100vw", height: "100vh", display: "flex", overflow: "hidden", background: C.bg, position: "fixed", inset: 0 }}>
       {/*  Left panel  login form  */}
@@ -4610,6 +4638,11 @@ function LoginPage({ onLogin, users }) {
           </div>
 
           {err && <div style={{ background: "rgba(239,68,68,.1)", border: `1px solid ${C.red}40`, borderRadius: 7, padding: "8px 12px", fontSize: 11, color: C.red, marginBottom: 12 }}> {err}</div>}
+          {/* Cloudflare Turnstile widget */}
+          <div
+            ref={turnstileRef}
+            style={{ marginBottom: 12, marginTop: 4 }}
+          ></div>
           <button onClick={login} disabled={loading}
             style={{ width: "100%", padding: "12px", borderRadius: 9, border: "none", background: loading ? C.border : GRAD_ACC, color: "#fff", fontSize: 14, fontWeight: 700, fontFamily: SYNE, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 4 }}>
             {loading ? "Signing in..." : "🔐 Sign In"}
