@@ -1023,7 +1023,12 @@ app.post("/api/auth/login", async (req, res) => {
     });
   } catch (e) {
     console.error("[WorkPulse] POST /auth/login:", e.message);
-    res.status(500).json({ error: e.message });
+    const isConnErr = /connect|ENOTFOUND|ECONNREFUSED|ESOCKET|socket|network/i.test(e.message);
+    const isTimeout = /timeout|timed out/i.test(e.message);
+    const safeMsg   = isConnErr ? "Unable to reach the database. Please try again later."
+                    : isTimeout ? "The request timed out. Please try again."
+                    :             "Login failed due to a server error. Please try again.";
+    res.status(500).json({ error: safeMsg });
   }
 });
 

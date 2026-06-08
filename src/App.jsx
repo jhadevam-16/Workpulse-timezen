@@ -414,7 +414,13 @@ async function dbServerLogin(email, password, turnstileToken) {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || "Invalid email or password");
+    const raw  = body.error || "";
+    /* Strip any message that leaks internals: IP addresses, ports, SQL details, stack traces */
+    const looksPrivate = /\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}|:\d{4,5}|mssql|sql server|database|db_|stack|at Object\.|at async/i.test(raw);
+    const safeMsg = looksPrivate
+      ? "Login failed due to a server error. Please try again."
+      : (raw || "Invalid email or password");
+    throw new Error(safeMsg);
   }
   return res.json(); // { ok, user }
 }
@@ -489,10 +495,21 @@ function filterByDate(reports, filter, customFrom, customTo) {
   const safeDate = d => (d ? String(d).trim() : "");
   if (filter === "today")
     return reports.filter(r => safeDate(r.date) === DEMO_TODAY);
-  if (filter === "week") {
-    const d = new Date(_today); d.setDate(_today.getDate() - 6);
+  if (filter === "current_week") {
+    const d = new Date(_today);
+    const dow = d.getDay();
+    d.setDate(d.getDate() - (dow === 0 ? 6 : dow - 1));
     const from = _fmt(d);
     return reports.filter(r => { const rd = safeDate(r.date); return rd >= from && rd <= DEMO_TODAY; });
+  }
+  if (filter === "past_week") {
+    const d = new Date(_today);
+    const dow = d.getDay();
+    const daysToMon = dow === 0 ? 6 : dow - 1;
+    const pastSun = new Date(d); pastSun.setDate(d.getDate() - daysToMon - 1);
+    const pastMon = new Date(pastSun); pastMon.setDate(pastSun.getDate() - 6);
+    const from = _fmt(pastMon); const to = _fmt(pastSun);
+    return reports.filter(r => { const rd = safeDate(r.date); return rd >= from && rd <= to; });
   }
   if (filter === "month") {
     const d = new Date(_today); d.setDate(1);
@@ -506,6 +523,28 @@ function filterByDate(reports, filter, customFrom, customTo) {
     if (f)      return reports.filter(r => safeDate(r.date) >= f);
   }
   return reports;
+}
+
+/* Returns a compact "DD Mon – DD Mon" range string for week/month filters, null otherwise */
+function getFilterDateStr(filter) {
+  const fmt = dt => dt.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+  if (filter === "current_week") {
+    const d = new Date(_today); const dow = d.getDay();
+    d.setDate(d.getDate() - (dow === 0 ? 6 : dow - 1));
+    return `${fmt(d)} – ${fmt(_today)}`;
+  }
+  if (filter === "past_week") {
+    const d = new Date(_today); const dow = d.getDay();
+    const daysToMon = dow === 0 ? 6 : dow - 1;
+    const pastSun = new Date(d); pastSun.setDate(d.getDate() - daysToMon - 1);
+    const pastMon = new Date(pastSun); pastMon.setDate(pastSun.getDate() - 6);
+    return `${fmt(pastMon)} – ${fmt(pastSun)}`;
+  }
+  if (filter === "month") {
+    const d = new Date(_today); d.setDate(1);
+    return `${fmt(d)} – ${fmt(_today)}`;
+  }
+  return null;
 }
 
 function generateNotifs(reports, users, role, currentUser) {
@@ -598,7 +637,7 @@ const ChartTooltip = ({ active, payload, label }) => {
 function DateFilter({ filter, setFilter, customFrom, setCustomFrom, customTo, setCustomTo }) {
   return (
     <div style={{ display: "flex", gap: 7, alignItems: "center", flexWrap: "wrap" }}>
-      {[["today","📅 Today"],["week","📆 Week"],["month","🗓️ Month"],["all","All Time"],["custom","✏️ Custom"]].map(([k, l]) => (
+      {[["today","📅 Today"],["current_week","📆 Current Week"],["past_week","📅 Past Week"],["month","🗓️ Month"],["all","All Time"],["custom","✏️ Custom"]].map(([k, l]) => (
         <button key={k} onClick={() => setFilter(k)}
           style={{ padding: "6px 13px", borderRadius: 7, border: `1px solid ${filter === k ? C.accent : C.border}`, background: filter === k ? "rgba(59,130,246,.15)" : "transparent", color: filter === k ? C.accent : C.muted, fontSize: 11, fontWeight: 600, cursor: "pointer", transition: "all .15s" }}>
           {l}
@@ -904,7 +943,7 @@ function LogTimeForm({ user, users = [], addReport }) {
 }
 
 /*  REPORTS TABLE  */
-function ReportsTable({ reports, users = [], title = "📋 Work Reports", showReporter = true, onEdit }) {
+function ReportsTable({ reports, users = [], title = "📋 Work Reports", showReporter = true, onEdit, onRowClick }) {
   const rows = useMemo(() => reports.sort((a, b) => b.date.localeCompare(a.date)), [reports]);
 
   const TH = { padding: "10px 14px", textAlign: "left", fontSize: 10, fontWeight: 700,
@@ -937,7 +976,9 @@ function ReportsTable({ reports, users = [], title = "📋 Work Reports", showRe
               const person = users.find(u => u.id === r.userId)
                 || (r.email ? users.find(u => (u.email || "").toLowerCase() === r.email.toLowerCase()) : null);
               return (
-                <tr key={r.id} style={{ borderTop: `1px solid ${C.border}` }}
+                <tr key={r.id}
+                  style={{ borderTop: `1px solid ${C.border}`, cursor: onRowClick ? "pointer" : "default" }}
+                  onClick={() => onRowClick && onRowClick(r)}
                   onMouseEnter={e => e.currentTarget.style.background = "#FDFAF7"}
                   onMouseLeave={e => e.currentTarget.style.background = ""}>
 
@@ -1682,7 +1723,16 @@ function ReportExportModal({ role, user, reports, users, onClose }) {
   /*  Date range helper  */
   const getRange = () => {
     if (dateFilter === "today")  return { from: DEMO_TODAY, to: DEMO_TODAY, label: "Today" };
-    if (dateFilter === "week")   { const d = new Date(_today); d.setDate(_today.getDate()-6); return { from: _fmt(d), to: DEMO_TODAY, label: "This_Week" }; }
+    if (dateFilter === "current_week") {
+      const d = new Date(_today); const dow = d.getDay(); d.setDate(d.getDate() - (dow === 0 ? 6 : dow - 1));
+      return { from: _fmt(d), to: DEMO_TODAY, label: "Current_Week" };
+    }
+    if (dateFilter === "past_week") {
+      const d = new Date(_today); const dow = d.getDay(); const daysToMon = dow === 0 ? 6 : dow - 1;
+      const pastSun = new Date(d); pastSun.setDate(d.getDate() - daysToMon - 1);
+      const pastMon = new Date(pastSun); pastMon.setDate(pastSun.getDate() - 6);
+      return { from: _fmt(pastMon), to: _fmt(pastSun), label: "Past_Week" };
+    }
     if (dateFilter === "month")  { const d = new Date(_today); d.setDate(1); return { from: _fmt(d), to: DEMO_TODAY, label: "This_Month" }; }
     if (dateFilter === "custom") return { from: customFrom, to: customTo || customFrom, label: customFrom && customTo ? `${customFrom}_to_${customTo}` : customFrom ? `From_${customFrom}` : "Custom" };
     return { from: null, to: null, label: "All_Time" };
@@ -1922,7 +1972,7 @@ function ReportExportModal({ role, user, reports, users, onClose }) {
           <div>
             <div style={{ fontSize: 10, fontWeight: 700, color: C.dim, fontFamily: MONO, letterSpacing: ".07em", marginBottom: 8 }}>DATE RANGE</div>
             <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
-              {[["today"," Today"],["week"," This Week"],["month"," This Month"],["custom"," Custom"]].map(([v,lbl]) => (
+              {[["today"," Today"],["current_week"," Current Week"],["past_week"," Past Week"],["month"," This Month"],["custom"," Custom"]].map(([v,lbl]) => (
                 <button key={v} style={chip(dateFilter===v)} onClick={() => setDateFilter(v)}>{lbl}</button>
               ))}
             </div>
@@ -1997,6 +2047,136 @@ function ReportExportModal({ role, user, reports, users, onClose }) {
   );
 }
 
+/*  REPORT DETAIL MODAL  */
+function ReportDetailModal({ report, users, onClose }) {
+  if (!report) return null;
+  const person = users.find(u => u.id === report.userId)
+    || (report.email ? users.find(u => (u.email || "").toLowerCase() === report.email.toLowerCase()) : null);
+  const reporterName = person?.name || report.name || "Unknown";
+  const reporterRole = report.userRole || person?.role || "";
+
+  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.72)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 20 };
+
+  const Field = ({ label, value, wide }) => (
+    <div style={{ gridColumn: wide ? "1 / -1" : undefined, background: "#F5F1EC", borderRadius: 9, padding: "11px 14px", border: `1px solid ${C.border}` }}>
+      <div style={{ fontSize: 9, fontWeight: 700, color: C.muted, fontFamily: MONO, letterSpacing: ".07em", marginBottom: 4 }}>{label}</div>
+      <div style={{ fontSize: 12, fontWeight: 600, color: value ? "#0A0A0A" : C.border2, whiteSpace: wide ? "pre-wrap" : "nowrap", wordBreak: "break-word", lineHeight: 1.6 }}>{value || "—"}</div>
+    </div>
+  );
+
+  return (
+    <div style={ovl} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, width: "100%", maxWidth: 520, overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,.55)", maxHeight: "90vh", display: "flex", flexDirection: "column" }}>
+
+        {/* Header */}
+        <div style={{ background: "linear-gradient(135deg,#3B82F6 0%,#6366F1 60%,#0EA5E9 100%)", padding: "18px 20px 16px", flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <div style={{ width: 42, height: 42, borderRadius: 11, background: "rgba(255,255,255,.2)", border: "2px solid rgba(255,255,255,.35)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 15, fontWeight: 800, color: "#fff" }}>
+                {person?.avatar || getInitials(reporterName)}
+              </div>
+              <div>
+                <div style={{ fontFamily: SYNE, fontSize: 15, fontWeight: 700, color: "#fff" }}>{reporterName}</div>
+                <div style={{ fontSize: 10, color: "rgba(255,255,255,.75)", fontFamily: MONO, textTransform: "capitalize" }}>{reporterRole}</div>
+              </div>
+            </div>
+            <button onClick={onClose} style={{ background: "rgba(0,0,0,.3)", border: "none", color: "#fff", borderRadius: 8, width: 30, height: 30, fontSize: 16, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>×</button>
+          </div>
+          <div style={{ marginTop: 10, fontSize: 10, color: "rgba(255,255,255,.65)", fontFamily: MONO }}>
+            Submitted {report.submittedAt ? new Date(report.submittedAt).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : fmtDate(report.date)}
+          </div>
+        </div>
+
+        {/* Body */}
+        <div style={{ padding: "20px", overflowY: "auto", flex: 1 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Field label="DATE"         value={fmtDate(report.date)} />
+            <Field label="LOCATION"     value={`${FL[report.location] || ""} ${report.location || ""}`.trim()} />
+            <Field label="TASK TYPE"    value={`${TICO[report.task] || ""} ${report.task || ""}`.trim()} />
+            <Field label="MINUTES"      value={report.minutes ? `${report.minutes} min (${fmtMins(report.minutes)})` : null} />
+            <Field label="PROJECT"      value={report.project} />
+            <Field label="JIRA NO"      value={report.jiraNo} />
+            <Field label="DESCRIPTION"  value={report.description} wide />
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div style={{ padding: "12px 20px", borderTop: `1px solid ${C.border}`, display: "flex", justifyContent: "flex-end", flexShrink: 0 }}>
+          <button onClick={onClose}
+            style={{ padding: "8px 22px", borderRadius: 8, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/*  MULTI-SELECT DROPDOWN  */
+function MultiSelectDropdown({ options, selected, onChange, placeholder, colorActive }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    const h = e => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, []);
+
+  const isObj  = options.length > 0 && typeof options[0] === "object";
+  const getVal = o => isObj ? o.value : o;
+  const getLbl = o => isObj ? o.label  : o;
+
+  const toggle = val => onChange(selected.includes(val) ? selected.filter(v => v !== val) : [...selected, val]);
+  const col     = colorActive || C.accent;
+  const isActive = selected.length > 0;
+
+  const label = (() => {
+    if (!isActive) return placeholder;
+    if (selected.length === 1) {
+      const match = options.find(o => getVal(o) === selected[0]);
+      return match ? getLbl(match) : selected[0];
+    }
+    return `${selected.length} selected`;
+  })();
+
+  return (
+    <div style={{ position: "relative" }} ref={ref}>
+      <div onClick={() => setOpen(o => !o)}
+        style={{ padding: "6px 12px", borderRadius: 7, border: `1px solid ${isActive ? col : C.border}`, background: "#FAF7F4", color: isActive ? col : "#0A0A0A", fontSize: 11, fontFamily: MONO, cursor: "pointer", display: "flex", alignItems: "center", gap: 8, whiteSpace: "nowrap", minWidth: 120, userSelect: "none" }}>
+        <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", maxWidth: 160 }}>{label}</span>
+        <span style={{ fontSize: 9, color: C.muted, flexShrink: 0 }}>{open ? "▲" : "▼"}</span>
+      </div>
+      {open && (
+        <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, zIndex: 200, background: C.card, border: `1px solid ${C.border}`, borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,.12)", minWidth: "100%", maxHeight: 220, overflowY: "auto" }}>
+          {isActive && (
+            <div onClick={() => onChange([])}
+              style={{ padding: "7px 14px", fontSize: 10, color: C.red, fontFamily: MONO, cursor: "pointer", borderBottom: `1px solid ${C.border}`, fontWeight: 700 }}>
+              ✕ Clear all
+            </div>
+          )}
+          {options.map((opt, i) => {
+            const val     = getVal(opt);
+            const lbl     = getLbl(opt);
+            const checked = selected.includes(val);
+            return (
+              <div key={val} onClick={() => toggle(val)}
+                style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 14px", cursor: "pointer", background: checked ? `${col}10` : "transparent", borderBottom: i < options.length - 1 ? `1px solid ${C.border}` : "none" }}
+                onMouseEnter={e => { if (!checked) e.currentTarget.style.background = "#F5F1EC"; }}
+                onMouseLeave={e => { e.currentTarget.style.background = checked ? `${col}10` : "transparent"; }}>
+                <div style={{ width: 14, height: 14, borderRadius: 3, border: `2px solid ${checked ? col : C.border2}`, background: checked ? col : "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                  {checked && <span style={{ color: "#fff", fontSize: 9, lineHeight: 1, fontWeight: 700 }}>✓</span>}
+                </div>
+                <span style={{ fontSize: 11, color: checked ? col : "#0A0A0A", fontFamily: MONO, fontWeight: checked ? 600 : 400 }}>{lbl}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /*  TEAM REPORTS PAGE  */
 function TeamReportsPage({ user, reports, users }) {
   const leadId = user.leadId || user.id;
@@ -2007,12 +2187,13 @@ function TeamReportsPage({ user, reports, users }) {
   const [filter, setFilter]         = useState("today");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo]     = useState("");
-  const [userFilter, setUserFilter] = useState("all");
-  const [locFilter,  setLocFilter]  = useState("all");
-  const [taskFilter, setTaskFilter] = useState("all");
-  const [projFilter, setProjFilter] = useState("all");
+  const [userFilter, setUserFilter] = useState([]);
+  const [locFilter,  setLocFilter]  = useState([]);
+  const [taskFilter, setTaskFilter] = useState([]);
+  const [projFilter, setProjFilter] = useState([]);
   const [q, setQ]                   = useState("");
   const [showExport, setShowExport] = useState(false);
+  const [viewReport, setViewReport] = useState(null);
 
   /* Normalise for comparison */
   const norm = v => (v ? String(v).trim().toLowerCase() : "");
@@ -2031,12 +2212,12 @@ function TeamReportsPage({ user, reports, users }) {
 
   /*  Data pipeline  */
   const poolAll    = useMemo(() => reports.filter(r => r.leadId === leadId || r.userId === user.id), [reports, leadId, user.id]);
-  const poolByUser = useMemo(() => userFilter === "all" ? poolAll : poolAll.filter(r => r.userId === userFilter), [poolAll, userFilter]);
+  const poolByUser = useMemo(() => userFilter.length === 0 ? poolAll : poolAll.filter(r => userFilter.includes(r.userId)), [poolAll, userFilter]);
   const filteredByDate = useMemo(() => filterByDate(poolByUser, filter, customFrom, customTo), [poolByUser, filter, customFrom, customTo]);
   const filteredRows   = useMemo(() => filteredByDate.filter(r => {
-    if (locFilter  !== "all" && norm(r.location) !== norm(locFilter))  return false;
-    if (taskFilter !== "all" && norm(r.task)     !== norm(taskFilter)) return false;
-    if (projFilter !== "all" && norm(r.project)  !== norm(projFilter)) return false;
+    if (locFilter.length  > 0 && !locFilter.some(f  => norm(f) === norm(r.location))) return false;
+    if (taskFilter.length > 0 && !taskFilter.some(f => norm(f) === norm(r.task)))     return false;
+    if (projFilter.length > 0 && !projFilter.some(f => norm(f) === norm(r.project))) return false;
     if (!q) return true;
     const person = [...users].find(u => u.id === r.userId)
       || (r.email ? [...users].find(u => (u.email || "").toLowerCase() === r.email.toLowerCase()) : null);
@@ -2056,7 +2237,7 @@ function TeamReportsPage({ user, reports, users }) {
   const empReporterIds  = new Set(filteredRows.filter(r => myEmps.some(e => e.id === r.userId)).map(r => r.userId));
   const uniqueReporters = empReporterIds.size;   // employees only  leads excluded
   const missingCount    = myEmps.filter(e => !trackerSubmittedIds.has(e.id)).length;
-  const dateLabel       = filter === "today" ? "Today" : filter === "week" ? "This Week" : filter === "month" ? "This Month"
+  const dateLabel       = filter === "today" ? "Today" : filter === "current_week" ? "Current Week" : filter === "past_week" ? "Past Week" : filter === "month" ? "This Month"
     : filter === "custom" && customFrom ? (customTo ? `${customFrom}  ${customTo}` : `From ${customFrom}`) : "All Time";
 
   /*  Team member breakdown (mirrors admin lead-breakdown)  */
@@ -2073,7 +2254,8 @@ function TeamReportsPage({ user, reports, users }) {
 
   return (
     <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
-      {showExport && <ReportExportModal role="lead" user={user} reports={reports} users={users} onClose={() => setShowExport(false)} />}
+      {showExport && <ReportExportModal role="lead" user={user} reports={filteredRows} users={users} onClose={() => setShowExport(false)} />}
+      {viewReport && <ReportDetailModal report={viewReport} users={users} onClose={() => setViewReport(null)} />}
 
       {/*  Filter Bar  */}
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: "14px 18px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
@@ -2084,30 +2266,39 @@ function TeamReportsPage({ user, reports, users }) {
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
           <DateFilter filter={filter} setFilter={setFilter} customFrom={customFrom} setCustomFrom={setCustomFrom} customTo={customTo} setCustomTo={setCustomTo} />
           {/* Member picker */}
-          <select value={userFilter} onChange={e => setUserFilter(e.target.value)}
-            style={{ padding: "6px 12px", borderRadius: 7, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 11, outline: "none", fontFamily: MONO }}>
-            <option value="all">All Members</option>
-            <option value={user.id}>{user.name} (Me)</option>
-            {myEmps.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-          </select>
+          <MultiSelectDropdown
+            placeholder="All Members"
+            options={[{ value: user.id, label: `${user.name} (Me)` }, ...myEmps.map(e => ({ value: e.id, label: e.name }))]}
+            selected={userFilter}
+            onChange={setUserFilter}
+          />
           {/* Location */}
-          <select value={locFilter} onChange={e => setLocFilter(e.target.value)}
-            style={{ padding: "6px 12px", borderRadius: 7, border: `1px solid ${locFilter !== "all" ? C.cyan : C.border}`, background: "#FAF7F4", color: locFilter !== "all" ? C.cyan : "#0A0A0A", fontSize: 11, outline: "none", fontFamily: MONO }}>
-            <option value="all">All Locations</option>
-            {LOG_LOC_OPTS.map(l => <option key={l} value={l}>{FL[l] || ""} {l}</option>)}
-          </select>
+          <MultiSelectDropdown
+            placeholder="All Locations"
+            options={LOG_LOC_OPTS}
+            selected={locFilter}
+            onChange={setLocFilter}
+            colorActive={C.cyan}
+          />
           {/* Task Type */}
-          <select value={taskFilter} onChange={e => setTaskFilter(e.target.value)}
-            style={{ padding: "6px 12px", borderRadius: 7, border: `1px solid ${taskFilter !== "all" ? C.purple : C.border}`, background: "#FAF7F4", color: taskFilter !== "all" ? C.purple : "#0A0A0A", fontSize: 11, outline: "none", fontFamily: MONO }}>
-            <option value="all">All Task Types</option>
-            {TASK_OPTS.map(t => <option key={t} value={t}>{TICO[t] || ""} {t}</option>)}
-          </select>
+          <MultiSelectDropdown
+            placeholder="All Task Types"
+            options={TASK_OPTS}
+            selected={taskFilter}
+            onChange={setTaskFilter}
+            colorActive={C.purple}
+          />
           <button onClick={() => setShowExport(true)}
             style={{ padding: "7px 14px", borderRadius: 8, border: `1px solid ${C.green}50`, background: `${C.green}12`, color: C.green, fontSize: 11, fontWeight: 700, cursor: "pointer", fontFamily: MONO, display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}
             onMouseEnter={e => { e.currentTarget.style.background = `${C.green}22`; }}
             onMouseLeave={e => { e.currentTarget.style.background = `${C.green}12`; }}>
             ⬇️ Download Report
           </button>
+          {getFilterDateStr(filter) && (
+            <span style={{ fontSize: 10, color: C.accent, background: `${C.accent}12`, border: `1px solid ${C.accent}30`, borderRadius: 7, padding: "5px 10px", fontFamily: MONO, fontWeight: 600, whiteSpace: "nowrap" }}>
+              📅 {getFilterDateStr(filter)}
+            </span>
+          )}
         </div>
       </div>
 
@@ -2167,40 +2358,110 @@ function TeamReportsPage({ user, reports, users }) {
           style={{ width: "100%", padding: "9px 13px", borderRadius: 8, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 12, outline: "none", boxSizing: "border-box" }} />
       </div>
 
-      <ReportsTable reports={filteredRows} users={users} title={` Team Reports  ${dateLabel}`} showReporter={true} />
+      <ReportsTable reports={filteredRows} users={users} title={` Team Reports  ${dateLabel}`} showReporter={true} onRowClick={setViewReport} />
     </div>
   );
 }
 
+
+/*  MISSING REPORTS MODAL (ADMIN)  */
+function MissingReportsModal({ missingEmps, reports, users, dateLabel, onClose }) {
+  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.72)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 20 };
+
+  return (
+    <div style={ovl} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, width: "100%", maxWidth: 560, overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,.55)", maxHeight: "88vh", display: "flex", flexDirection: "column" }}>
+
+        {/* Header */}
+        <div style={{ background: "linear-gradient(135deg,#EF4444 0%,#DC2626 60%,#B91C1C 100%)", padding: "18px 20px 16px", flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div>
+              <div style={{ fontFamily: SYNE, fontSize: 16, fontWeight: 700, color: "#fff" }}>⚠️ Missing Reports</div>
+              <div style={{ fontSize: 10, color: "rgba(255,255,255,.75)", fontFamily: MONO, marginTop: 3 }}>Period: {dateLabel}</div>
+            </div>
+            <button onClick={onClose} style={{ background: "rgba(0,0,0,.3)", border: "none", color: "#fff", borderRadius: 8, width: 30, height: 30, fontSize: 16, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>×</button>
+          </div>
+          <div style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, background: "rgba(0,0,0,.2)", borderRadius: 7, padding: "5px 12px" }}>
+            <span style={{ fontSize: 20, fontWeight: 800, color: "#fff", fontFamily: SYNE }}>{missingEmps.length}</span>
+            <span style={{ fontSize: 10, color: "rgba(255,255,255,.8)", fontFamily: MONO }}>employee{missingEmps.length !== 1 ? "s" : ""} without submission</span>
+          </div>
+        </div>
+
+        {/* Body */}
+        <div style={{ overflowY: "auto", flex: 1, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
+          {missingEmps.length === 0 ? (
+            <div style={{ textAlign: "center", padding: "40px 20px", color: C.muted, fontSize: 12, fontFamily: MONO }}>
+              ✅ All employees have submitted for this period.
+            </div>
+          ) : missingEmps.map((emp, i) => {
+            const lead     = users.find(u => u.id === emp.leadId);
+            const lastRep  = reports.filter(r => r.userId === emp.id).sort((a, b) => b.date.localeCompare(a.date))[0];
+            const lastDate = lastRep ? fmtDate(lastRep.date) : null;
+            const col      = AVC[i % AVC.length][0];
+            return (
+              <div key={emp.id} style={{ background: "#F5F1EC", border: `1px solid ${C.border}`, borderRadius: 10, padding: "12px 14px", display: "flex", alignItems: "center", gap: 12 }}>
+                <div style={{ width: 38, height: 38, borderRadius: 10, background: `${col}20`, border: `1px solid ${col}40`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: col, flexShrink: 0 }}>
+                  {emp.avatar || getInitials(emp.name)}
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: "#0A0A0A", fontFamily: SYNE }}>{emp.name}</div>
+                  <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, marginTop: 2 }}>
+                    {emp.team || "—"}{lead ? ` · Lead: ${lead.name}` : ""}
+                  </div>
+                </div>
+                <div style={{ textAlign: "right", flexShrink: 0 }}>
+                  <div style={{ fontSize: 9, fontWeight: 700, color: C.red, fontFamily: MONO, letterSpacing: ".06em" }}>NOT SUBMITTED</div>
+                  <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, marginTop: 2 }}>
+                    {lastDate ? `Last: ${lastDate}` : "Never submitted"}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Footer */}
+        <div style={{ padding: "12px 16px", borderTop: `1px solid ${C.border}`, flexShrink: 0, display: "flex", justifyContent: "flex-end" }}>
+          <button onClick={onClose}
+            style={{ padding: "8px 22px", borderRadius: 8, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /*  ORG REPORTS PAGE (ADMIN)  */
 function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV }) {
   const [filter, setFilter] = useState("today");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
-  const [leadFilter, setLeadFilter] = useState("all");
-  const [userFilter, setUserFilter] = useState("all");
-  const [locFilter,  setLocFilter]   = useState("all");
-  const [taskFilter, setTaskFilter]  = useState("all");
+  const [leadFilter, setLeadFilter] = useState([]);
+  const [userFilter, setUserFilter] = useState([]);
+  const [locFilter,  setLocFilter]   = useState([]);
+  const [taskFilter, setTaskFilter]  = useState([]);
   const [q, setQ] = useState("");
   const [showExport, setShowExport] = useState(false);
+  const [viewReport, setViewReport] = useState(null);
+  const [showMissing, setShowMissing] = useState(false);
   const [leadTrackerDate, setLeadTrackerDate] = useState(DEMO_TODAY);
 
   /* Normalise a field value for comparison: trim + lowercase */
   const norm = v => (v ? String(v).trim().toLowerCase() : "");
 
   /* Build the pool scoped by lead/team */
-  const poolByLead = useMemo(() => leadFilter === "all" ? reports : reports.filter(r => r.leadId === leadFilter), [reports, leadFilter]);
+  const poolByLead = useMemo(() => leadFilter.length === 0 ? reports : reports.filter(r => leadFilter.includes(r.leadId)), [reports, leadFilter]);
   /* Scope by selected user */
-  const poolByUser = useMemo(() => userFilter === "all" ? poolByLead : poolByLead.filter(r => r.userId === userFilter), [poolByLead, userFilter]);
+  const poolByUser = useMemo(() => userFilter.length === 0 ? poolByLead : poolByLead.filter(r => userFilter.includes(r.userId)), [poolByLead, userFilter]);
   /* Date filter */
   const filteredByDate = useMemo(() => filterByDate(poolByUser, filter, customFrom, customTo), [poolByUser, filter, customFrom, customTo]);
 
 
   /* Apply remaining filters + search  AND logic */
   const filteredRows = useMemo(() => filteredByDate.filter(r => {
-    if (locFilter  !== "all" && norm(r.location) !== norm(locFilter))  return false;
-    if (taskFilter !== "all" && norm(r.task)     !== norm(taskFilter)) return false;
+    if (locFilter.length  > 0 && !locFilter.some(f  => norm(f) === norm(r.location))) return false;
+    if (taskFilter.length > 0 && !taskFilter.some(f => norm(f) === norm(r.task)))     return false;
     if (!q) return true;
     const person = [...users].find(u => u.id === r.userId)
       || (r.email ? [...users].find(u => (u.email || "").toLowerCase() === r.email.toLowerCase()) : null);
@@ -2217,9 +2478,9 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
   /* Stats based on filteredRows (respects ALL active filters) */
   const totalMins = filteredRows.reduce((s, r) => s + (parseInt(r.minutes) || 0), 0);
   /* Scope allEmps to the current lead/team filter so the denominator matches */
-  const allEmps = leadFilter === "all"
+  const allEmps = leadFilter.length === 0
     ? users.filter(u => u.role === "employee")
-    : users.filter(u => u.role === "employee" && u.leadId === leadFilter);
+    : users.filter(u => u.role === "employee" && leadFilter.includes(u.leadId));
   /* Count only employees in filteredRows  leads are excluded from this stat */
   const empReporterIds  = new Set(filteredRows.filter(r => allEmps.some(e => e.id === r.userId)).map(r => r.userId));
   const uniqueReporters = empReporterIds.size;
@@ -2229,7 +2490,8 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
      filter was set to "UK", which is wrong. Use filteredByDate (date + team scope
      only) so missing = "no report at all in this period", not "no matching report". */
   const dateReporterIds = new Set(filteredByDate.map(r => r.userId));
-  const missingCount    = allEmps.filter(e => !dateReporterIds.has(e.id)).length;
+  const missingEmps     = allEmps.filter(e => !dateReporterIds.has(e.id));
+  const missingCount    = missingEmps.length;
 
   /*  Leads report tracker (separate date, independent of filters)  */
   const allLeads         = users.filter(u => u.role === "lead");
@@ -2237,13 +2499,23 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
   const leadSubmittedIds = new Set(leadTrackerReps.map(r => r.userId));
   const leadTrackerLabel = leadTrackerDate === DEMO_TODAY ? "Today" : leadTrackerDate;
 
-  const dateLabel       = filter === "today" ? "Today" : filter === "week" ? "This Week" : filter === "month" ? "This Month" : filter === "custom" && customFrom ? (customTo ? `${customFrom}  ${customTo}` : `From ${customFrom}`) : "All Time";
+  const dateLabel       = filter === "today" ? "Today" : filter === "current_week" ? "Current Week" : filter === "past_week" ? "Past Week" : filter === "month" ? "This Month" : filter === "custom" && customFrom ? (customTo ? `${customFrom}  ${customTo}` : `From ${customFrom}`) : "All Time";
 
   /* Users available for the user filter (scoped by lead selection) */
   const availableUsers = useMemo(() => {
     const all = [...users.filter(u => u.role === "lead"), ...users.filter(u => u.role === "employee")];
-    return leadFilter === "all" ? all : all.filter(u => u.leadId === leadFilter || u.id === leadFilter);
+    return leadFilter.length === 0 ? all : all.filter(u => leadFilter.includes(u.leadId) || leadFilter.includes(u.id));
   }, [users, leadFilter]);
+
+  /* When the team filter changes, drop any selected users that are no longer in scope */
+  useEffect(() => {
+    setUserFilter(prev => {
+      if (prev.length === 0) return prev;
+      const validIds = new Set(availableUsers.map(u => u.id));
+      const next = prev.filter(id => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [availableUsers]);
 
   const leadBreakdown = users.filter(u => u.role === "lead").map((l, idx) => {
     const color    = l.color || AVC[idx % AVC.length][0];
@@ -2258,7 +2530,9 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
 
   return (
     <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
-      {showExport && <ReportExportModal role="admin" user={{ id:"admin1", name:"Super Admin", team:"All Teams" }} reports={reports} users={users} onClose={() => setShowExport(false)} />}
+      {showExport  && <ReportExportModal  role="admin" user={{ id:"admin1", name:"Super Admin", team:"All Teams" }} reports={filteredRows} users={users} onClose={() => setShowExport(false)} />}
+      {viewReport  && <ReportDetailModal  report={viewReport}  users={users} onClose={() => setViewReport(null)} />}
+      {showMissing && <MissingReportsModal missingEmps={missingEmps} reports={reports} users={users} dateLabel={dateLabel} onClose={() => setShowMissing(false)} />}
 
       {/*  CSV Time-Log Export Panel  */}
       <div style={{ background: "linear-gradient(135deg,rgba(16,185,129,.07),rgba(6,182,212,.05))", border: `1px solid ${C.green}30`, borderRadius: 12, padding: "14px 20px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
@@ -2294,39 +2568,54 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
         </div>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
           <DateFilter filter={filter} setFilter={setFilter} customFrom={customFrom} setCustomFrom={setCustomFrom} customTo={customTo} setCustomTo={setCustomTo} />
-          <select value={leadFilter} onChange={e => { setLeadFilter(e.target.value); setUserFilter("all"); }}
-            style={{ padding: "6px 12px", borderRadius: 7, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 11, outline: "none", fontFamily: MONO }}>
-            <option value="all">All Teams</option>
-            {users.filter(u => u.role === "lead").map(l => <option key={l.id} value={l.id}>{l.name} ({l.team})</option>)}
-          </select>
-          <select value={userFilter} onChange={e => setUserFilter(e.target.value)}
-            style={{ padding: "6px 12px", borderRadius: 7, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 11, outline: "none", fontFamily: MONO }}>
-            <option value="all">All Users</option>
-            {availableUsers.map(u => <option key={u.id} value={u.id}>{u.name} ({u.role})</option>)}
-          </select>
-          <select value={locFilter} onChange={e => setLocFilter(e.target.value)}
-            style={{ padding: "6px 12px", borderRadius: 7, border: `1px solid ${locFilter !== "all" ? C.cyan : C.border}`, background: "#FAF7F4", color: locFilter !== "all" ? C.cyan : "#0A0A0A", fontSize: 11, outline: "none", fontFamily: MONO }}>
-            <option value="all">All Locations</option>
-            {LOG_LOC_OPTS.map(l => <option key={l} value={l}>{FL[l] || ""} {l}</option>)}
-          </select>
-          <select value={taskFilter} onChange={e => setTaskFilter(e.target.value)}
-            style={{ padding: "6px 12px", borderRadius: 7, border: `1px solid ${taskFilter !== "all" ? C.purple : C.border}`, background: "#FAF7F4", color: taskFilter !== "all" ? C.purple : "#0A0A0A", fontSize: 11, outline: "none", fontFamily: MONO }}>
-            <option value="all">All Task Types</option>
-            {TASK_OPTS.map(t => <option key={t} value={t}>{TICO[t] || ""} {t}</option>)}
-          </select>
+          <MultiSelectDropdown
+            placeholder="All Teams"
+            options={users.filter(u => u.role === "lead").map(l => ({ value: l.id, label: `${l.name} (${l.team})` }))}
+            selected={leadFilter}
+            onChange={setLeadFilter}
+          />
+          <MultiSelectDropdown
+            placeholder="All Users"
+            options={availableUsers.map(u => ({ value: u.id, label: `${u.name} (${u.role})` }))}
+            selected={userFilter}
+            onChange={setUserFilter}
+          />
+          <MultiSelectDropdown
+            placeholder="All Locations"
+            options={LOG_LOC_OPTS}
+            selected={locFilter}
+            onChange={setLocFilter}
+            colorActive={C.cyan}
+          />
+          <MultiSelectDropdown
+            placeholder="All Task Types"
+            options={TASK_OPTS}
+            selected={taskFilter}
+            onChange={setTaskFilter}
+            colorActive={C.purple}
+          />
           <button onClick={() => setShowExport(true)}
             style={{ padding: "7px 14px", borderRadius: 8, border: `1px solid ${C.green}50`, background: `${C.green}12`, color: C.green, fontSize: 11, fontWeight: 700, cursor: "pointer", fontFamily: MONO, display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}
             onMouseEnter={e => { e.currentTarget.style.background = `${C.green}22`; }}
             onMouseLeave={e => { e.currentTarget.style.background = `${C.green}12`; }}>
             ⬇️ Download Report
           </button>
+          {getFilterDateStr(filter) && (
+            <span style={{ fontSize: 10, color: C.accent, background: `${C.accent}12`, border: `1px solid ${C.accent}30`, borderRadius: 7, padding: "5px 10px", fontFamily: MONO, fontWeight: 600, whiteSpace: "nowrap" }}>
+              📅 {getFilterDateStr(filter)}
+            </span>
+          )}
         </div>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 14 }}>
         <StatCard icon="📋" label="Total Reports"    value={filteredRows.length}             sub={dateLabel}                        color={C.accent} />
         <StatCard icon="✅" label="Active Reporters" value={uniqueReporters}                 sub={`of ${allEmps.length} employees`} color={C.green} />
-        <StatCard icon="⚠️" label="Missing Reports" value={missingCount}                    sub="Employees without entry"          color={C.red} />
+        <div onClick={() => missingCount > 0 && setShowMissing(true)}
+          style={{ cursor: missingCount > 0 ? "pointer" : "default" }}
+          title={missingCount > 0 ? "Click to see who hasn't submitted" : undefined}>
+          <StatCard icon="⚠️" label="Missing Reports" value={missingCount} sub="Employees without entry" color={C.red} />
+        </div>
         <StatCard icon="⏱️"  label="Total Hours"     value={fmtMins(totalMins)} sub="Org-wide logged"                color={C.cyan} />
       </div>
 
@@ -2380,7 +2669,7 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
         <input type="text" placeholder=" Search by name, project, task..." value={q} onChange={e => setQ(e.target.value)}
           style={{ width: "100%", padding: "9px 13px", borderRadius: 8, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 12, outline: "none", boxSizing: "border-box" }} />
       </div>
-      <ReportsTable reports={filteredRows} users={users} title={` All Reports  ${dateLabel}`} showReporter={true} />
+      <ReportsTable reports={filteredRows} users={users} title={` All Reports  ${dateLabel}`} showReporter={true} onRowClick={setViewReport} />
     </div>
   );
 }
@@ -2516,7 +2805,10 @@ function MyReportsPage({ user, reports, users = [], editReport }) {
                       )}
                     </div>
                   </div>
-                  <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, marginBottom: 4 }}>{r.location}</div>
+                  <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 4 }}>
+                    <span style={{ fontSize: 10, color: C.muted, fontFamily: MONO }}>{r.location}</span>
+                    {r.jiraNo && <span style={{ fontSize: 10, color: C.amber, fontFamily: MONO, fontWeight: 600 }}>JIRA: {r.jiraNo}</span>}
+                  </div>
                   <div style={{ fontSize: 11, color: C.dim, lineHeight: 1.4 }}>{r.description}</div>
                 </div>
               )
