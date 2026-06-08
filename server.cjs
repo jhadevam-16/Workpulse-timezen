@@ -133,10 +133,10 @@ app.use(compression());
 app.use(express.json({ limit: "2mb" }));  // reduced from 5mb — no endpoint needs >2mb
 
 /* ── Rate limiters ── */
-/* Login: max 10 attempts per 15 min per IP — blocks brute force */
+/* Login: max 50 attempts per 15 min per IP — blocks brute force */
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10,
+  max: 50,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: "Too many login attempts. Please wait 15 minutes and try again." },
@@ -187,26 +187,49 @@ const DB_CONFIG = {
   server:   process.env.SERVER_IP   || "192.168.7.14",
   database: process.env.DB_NAME     || "AIDB",
   port:     parseInt(process.env.DB_PORT) || 1433,
+  connectionTimeout: 20000,   // 20s to establish initial connection
+  requestTimeout:    30000,   // 30s per SQL query before timing out
   options: {
     encrypt:               process.env.DB_ENCRYPT === "true" || false,
     trustServerCertificate: true,
     enableArithAbort:       true,
   },
   pool: {
-    max: 50,                  // was 10 — enough for 200-300 concurrent users
-    min: 5,                   // keep 5 warm connections ready at all times
+    max: 50,                       // enough for 200-300 concurrent users
+    min: 2,                        // keep 2 warm connections ready
     idleTimeoutMillis: 30000,
-    acquireTimeoutMillis: 15000,  // wait up to 15s for a connection before failing
+    acquireTimeoutMillis: 20000,   // wait up to 20s for a free pool slot
+    createTimeoutMillis: 20000,    // wait up to 20s when creating a new connection
+    destroyTimeoutMillis: 5000,
+    reapIntervalMillis:  1000,     // check for idle connections every 1s
+    createRetryIntervalMillis: 200,
   },
 };
 
 console.log("[WorkPulse] DB Server:", DB_CONFIG.server, "| DB:", DB_CONFIG.database);
 /* ══════════════════════════════════════════════════════════════ */
 
-/* ── Connection pool (singleton) ── */
+/* ── Connection pool (singleton with auto-reconnect) ── */
 let pool;
 async function getPool() {
-  if (!pool) pool = await sql.connect(DB_CONFIG);
+  if (pool && pool.connected) return pool;
+  if (pool && pool.connecting) {
+    // wait for existing connect attempt
+    await new Promise(r => setTimeout(r, 500));
+    return getPool();
+  }
+  try {
+    pool = await sql.connect(DB_CONFIG);
+    pool.on("error", err => {
+      console.error("[WorkPulse] DB pool error — will reconnect on next request:", err.message);
+      pool = null;
+    });
+    console.log("[WorkPulse] DB connected ✓");
+  } catch (err) {
+    pool = null;
+    console.error("[WorkPulse] DB connection failed:", err.message);
+    throw err;
+  }
   return pool;
 }
 
