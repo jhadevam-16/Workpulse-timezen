@@ -1537,6 +1537,8 @@ function EmployeeDashboard({ user, reports, addReport, editReport }) {
   };
 
   const saveEdit = (id) => {
+    /* Block saving with an empty date — keeps the edit form open so the user can fix it */
+    if (!editForm.date) return;
     if (editReport) editReport(id, { project: editForm.project, jiraNo: editForm.jiraNo, task: editForm.task, location: editForm.location, minutes: parseInt(editForm.minutes) || 0, description: editForm.description, date: editForm.date });
     setEditingId(null);
   };
@@ -2113,7 +2115,7 @@ function ReportDetailModal({ report, users, onClose }) {
 }
 
 /*  MULTI-SELECT DROPDOWN  */
-function MultiSelectDropdown({ options, selected, onChange, placeholder, colorActive }) {
+function MultiSelectDropdown({ options, selected, onChange, placeholder, colorActive, minWidth }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
 
@@ -2143,7 +2145,7 @@ function MultiSelectDropdown({ options, selected, onChange, placeholder, colorAc
   return (
     <div style={{ position: "relative" }} ref={ref}>
       <div onClick={() => setOpen(o => !o)}
-        style={{ padding: "6px 12px", borderRadius: 7, border: `1px solid ${isActive ? col : C.border}`, background: "#FAF7F4", color: isActive ? col : "#0A0A0A", fontSize: 11, fontFamily: MONO, cursor: "pointer", display: "flex", alignItems: "center", gap: 8, whiteSpace: "nowrap", minWidth: 120, userSelect: "none" }}>
+        style={{ padding: "6px 12px", borderRadius: 7, border: `1px solid ${isActive ? col : C.border}`, background: "#FAF7F4", color: isActive ? col : "#0A0A0A", fontSize: 11, fontFamily: MONO, cursor: "pointer", display: "flex", alignItems: "center", gap: 8, whiteSpace: "nowrap", minWidth: minWidth || 120, userSelect: "none" }}>
         <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", maxWidth: 160 }}>{label}</span>
         <span style={{ fontSize: 9, color: C.muted, flexShrink: 0 }}>{open ? "▲" : "▼"}</span>
       </div>
@@ -2194,6 +2196,7 @@ function TeamReportsPage({ user, reports, users }) {
   const [q, setQ]                   = useState("");
   const [showExport, setShowExport] = useState(false);
   const [viewReport, setViewReport] = useState(null);
+  const [showMissing, setShowMissing] = useState(false);
 
   /* Normalise for comparison */
   const norm = v => (v ? String(v).trim().toLowerCase() : "");
@@ -2236,7 +2239,12 @@ function TeamReportsPage({ user, reports, users }) {
   const totalMins       = filteredRows.reduce((s, r) => s + (parseInt(r.minutes) || 0), 0);
   const empReporterIds  = new Set(filteredRows.filter(r => myEmps.some(e => e.id === r.userId)).map(r => r.userId));
   const uniqueReporters = empReporterIds.size;   // employees only  leads excluded
-  const missingCount    = myEmps.filter(e => !trackerSubmittedIds.has(e.id)).length;
+  /* "Missing" follows the active date filter (Today / Current Week / etc.) — an
+     employee is missing if they submitted nothing in the selected date range.
+     Based on the team-wide date-scoped pool, independent of member/location/task filters. */
+  const periodSubmittedIds = useMemo(() => new Set(filterByDate(poolAll, filter, customFrom, customTo).map(r => r.userId)), [poolAll, filter, customFrom, customTo]);
+  const missingEmps     = useMemo(() => myEmps.filter(e => !periodSubmittedIds.has(e.id)), [myEmps, periodSubmittedIds]);
+  const missingCount    = missingEmps.length;
   const dateLabel       = filter === "today" ? "Today" : filter === "current_week" ? "Current Week" : filter === "past_week" ? "Past Week" : filter === "month" ? "This Month"
     : filter === "custom" && customFrom ? (customTo ? `${customFrom}  ${customTo}` : `From ${customFrom}`) : "All Time";
 
@@ -2256,6 +2264,7 @@ function TeamReportsPage({ user, reports, users }) {
     <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
       {showExport && <ReportExportModal role="lead" user={user} reports={filteredRows} users={users} onClose={() => setShowExport(false)} />}
       {viewReport && <ReportDetailModal report={viewReport} users={users} onClose={() => setViewReport(null)} />}
+      {showMissing && <MissingReportsModal missingEmps={missingEmps} reports={poolAll} users={users} dateLabel={getFilterDateStr(filter) || (filter === "today" ? DEMO_TODAY : dateLabel)} onClose={() => setShowMissing(false)} />}
 
       {/*  Filter Bar  */}
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: "14px 18px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
@@ -2271,6 +2280,7 @@ function TeamReportsPage({ user, reports, users }) {
             options={[{ value: user.id, label: `${user.name} (Me)` }, ...myEmps.map(e => ({ value: e.id, label: e.name }))]}
             selected={userFilter}
             onChange={setUserFilter}
+            minWidth={190}
           />
           {/* Location */}
           <MultiSelectDropdown
@@ -2306,7 +2316,11 @@ function TeamReportsPage({ user, reports, users }) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 14 }}>
         <StatCard icon="📋" label="Total Reports"       value={filteredRows.length}              sub={dateLabel}                        color={C.accent} />
         <StatCard icon="✅" label="Active Reporters"    value={uniqueReporters}                  sub={`of ${myEmps.length} members`}    color={C.green}  />
-        <StatCard icon="⚠️" label="Missing Reports"    value={missingCount}                     sub="Did not submit today"             color={C.red}    />
+        <div onClick={() => missingCount > 0 && setShowMissing(true)}
+          style={{ cursor: missingCount > 0 ? "pointer" : "default" }}
+          title={missingCount > 0 ? "Click to see who hasn't submitted" : undefined}>
+          <StatCard icon="⚠️" label="Missing Reports"    value={missingCount}                     sub={filter === "today" ? "Did not submit today" : `Did not submit  ${dateLabel}`} color={C.red}    />
+        </div>
         <StatCard icon="⏱️"  label="Hours Logged"       value={fmtMins(totalMins)} sub="Total by team"                    color={C.cyan}   />
       </div>
 
@@ -2573,12 +2587,14 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
             options={users.filter(u => u.role === "lead").map(l => ({ value: l.id, label: `${l.name} (${l.team})` }))}
             selected={leadFilter}
             onChange={setLeadFilter}
+            minWidth={190}
           />
           <MultiSelectDropdown
             placeholder="All Users"
             options={availableUsers.map(u => ({ value: u.id, label: `${u.name} (${u.role})` }))}
             selected={userFilter}
             onChange={setUserFilter}
+            minWidth={190}
           />
           <MultiSelectDropdown
             placeholder="All Locations"
@@ -2697,10 +2713,12 @@ function MyReportsPage({ user, reports, users = [], editReport }) {
   const startEdit = (r) => {
     if (!isReportEditable(r.date)) return;
     setEditingId(r.id);
-    setEditForm({ project: r.project || "", jiraNo: r.jiraNo || "", task: r.task || "", location: r.location || "", minutes: String(r.minutes || ""), description: r.description || "" });
+    setEditForm({ project: r.project || "", jiraNo: r.jiraNo || "", task: r.task || "", location: r.location || "", minutes: String(r.minutes || ""), description: r.description || "", date: r.date || "" });
   };
   const saveEdit = (id) => {
-    if (editReport) editReport(id, { project: editForm.project, jiraNo: editForm.jiraNo, task: editForm.task, location: editForm.location, minutes: parseInt(editForm.minutes) || 0, description: editForm.description });
+    /* Block saving with an empty date — keeps the edit form open so the user can fix it */
+    if (!editForm.date) return;
+    if (editReport) editReport(id, { project: editForm.project, jiraNo: editForm.jiraNo, task: editForm.task, location: editForm.location, minutes: parseInt(editForm.minutes) || 0, description: editForm.description, date: editForm.date });
     setEditingId(null);
   };
 
@@ -2762,12 +2780,16 @@ function MyReportsPage({ user, reports, users = [], editReport }) {
                         </select>
                       </div>
                     </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
                       <div>
                         <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 3 }}>TASK</div>
                         <select value={editForm.task} onChange={e => setEditForm(f => ({ ...f, task: e.target.value }))} style={inpE}>
                           {TASK_OPTS.map(t => <option key={t} value={t}>{TICO[t] || ""} {t}</option>)}
                         </select>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 3 }}>DATE</div>
+                        <input type="date" value={editForm.date} onChange={e => setEditForm(f => ({ ...f, date: e.target.value }))} max={DEMO_TODAY} style={{ ...inpE, cursor: "pointer", fontFamily: MONO }} />
                       </div>
                       <div>
                         <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 3 }}>MINUTES</div>
@@ -2780,7 +2802,7 @@ function MyReportsPage({ user, reports, users = [], editReport }) {
                     </div>
                     <div style={{ display: "flex", gap: 7 }}>
                       <button onClick={() => setEditingId(null)} style={{ flex: 1, padding: "7px", borderRadius: 6, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 11, fontWeight: 600, cursor: "pointer" }}>Cancel</button>
-                      <button onClick={() => saveEdit(r.id)} style={{ flex: 2, padding: "7px", borderRadius: 6, border: "none", background: GRAD_ACC, color: "#fff", fontSize: 11, fontWeight: 700, fontFamily: SYNE, cursor: "pointer" }}> Save Changes</button>
+                      <button onClick={() => saveEdit(r.id)} disabled={!editForm.date} title={!editForm.date ? "Date is required" : ""} style={{ flex: 2, padding: "7px", borderRadius: 6, border: "none", background: GRAD_ACC, color: "#fff", fontSize: 11, fontWeight: 700, fontFamily: SYNE, cursor: editForm.date ? "pointer" : "not-allowed", opacity: editForm.date ? 1 : .5 }}> Save Changes</button>
                     </div>
                   </div>
                 </div>
