@@ -109,3 +109,80 @@ code {
   padding: 4px 8px;
   background: var(--code-bg);
 }
+
+/* ============================================================
+   UI POLISH LAYER — cosmetic only, no layout/logic changes.
+   The app is styled with inline styles; everything here is
+   either additive (scrollbars, glows, selection) or motion
+   that doesn't affect document flow (transform/opacity).
+   ============================================================ */
+
+/* Keep native controls (date pickers, dropdowns, scrollbars) light to
+   match the cream theme regardless of the OS dark-mode preference. */
+:root { color-scheme: light; }
+
+html { scroll-behavior: smooth; }
+
+/* --- Text selection --- */
+::selection { background: rgba(59, 130, 246, 0.22); color: #0a0a0a; }
+
+/* --- Custom scrollbars --- */
+* { scrollbar-width: thin; scrollbar-color: #c9beb2 transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #d6ccc2, #c2b6a8);
+  border-radius: 20px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #3b82f6, #6366f1);
+  background-clip: padding-box;
+}
+
+/* --- Gentle app entrance (opacity only → safe for position:fixed modals) --- */
+@keyframes wpAppIn { from { opacity: 0; } to { opacity: 1; } }
+#root { animation: wpAppIn 0.5s ease-out both; }
+
+/* --- Tactile feedback on every button (transform/shadow aren't set inline) --- */
+button { transition: transform 0.12s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease, filter 0.2s ease; }
+button:not(:disabled):active { transform: scale(0.96); }
+
+/* --- Focus glow on form fields (box-shadow is additive over inline borders) --- */
+input:focus, select:focus, textarea:focus {
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+}
+
+/* --- Smooth table row transitions --- */
+tbody tr { transition: background 0.18s ease, box-shadow 0.18s ease; }
+
+/* --- Reusable animation library (apply inline via animation: wpX ...) --- */
+@keyframes wpFadeInUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes wpFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes wpPop { 0% { transform: scale(0.85); opacity: 0; } 60% { transform: scale(1.03); } 100% { transform: scale(1); opacity: 1; } }
+@keyframes wpShimmer { 0% { background-position: -200% 0; } 100% { background-position: 200% 0; } }
+@keyframes wpFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+@keyframes wpPulseGlow { 0%, 100% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.4); } 50% { box-shadow: 0 0 0 7px rgba(59, 130, 246, 0); } }
+@keyframes wpSpin { to { transform: rotate(360deg); } }
+@keyframes wpBellRing {
+  0%        { transform: rotate(0deg)     scale(1);    transform-origin: top center; }
+  8%        { transform: rotate(22deg)    scale(1.15); transform-origin: top center; }
+  20%       { transform: rotate(-18deg)   scale(1.15); transform-origin: top center; }
+  32%       { transform: rotate(14deg)    scale(1.1);  transform-origin: top center; }
+  44%       { transform: rotate(-10deg)   scale(1.05); transform-origin: top center; }
+  56%       { transform: rotate(6deg)     scale(1.02); transform-origin: top center; }
+  68%       { transform: rotate(-4deg)    scale(1.01); transform-origin: top center; }
+  80%       { transform: rotate(2deg)     scale(1);    transform-origin: top center; }
+  90%, 100% { transform: rotate(0deg)     scale(1);    transform-origin: top center; }
+}
+
+/* --- Respect users who prefer reduced motion --- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

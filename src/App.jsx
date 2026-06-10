@@ -31,6 +31,9 @@ const DEMO_2DAGO     = _fmt(_twodago);
    Reports older than 30 days are read-only  edit buttons are
    hidden and startEdit calls are blocked.                       */
 const EDIT_CUTOFF_DAYS = 30;
+/* A user must log this many minutes per WEEKDAY (8 hours) to be considered
+   "done" for that day. Below this on any weekday => counts as a Missing report. */
+const REQUIRED_DAILY_MINS = 480;
 function isReportEditable(dateStr) {
   if (!dateStr) return false;
   const cutoff = new Date(_today);
@@ -525,6 +528,56 @@ function filterByDate(reports, filter, customFrom, customTo) {
   return reports;
 }
 
+/* Inclusive { from, to } YYYY-MM-DD range for a filter (mirrors filterByDate).
+   Returns null for "all"/unbounded ranges so the caller can pick a fallback. */
+function getPeriodRange(filter, customFrom, customTo) {
+  if (filter === "today") return { from: DEMO_TODAY, to: DEMO_TODAY };
+  if (filter === "current_week") {
+    const d = new Date(_today); const dow = d.getDay();
+    d.setDate(d.getDate() - (dow === 0 ? 6 : dow - 1));
+    return { from: _fmt(d), to: DEMO_TODAY };
+  }
+  if (filter === "past_week") {
+    const d = new Date(_today); const dow = d.getDay();
+    const daysToMon = dow === 0 ? 6 : dow - 1;
+    const pastSun = new Date(d); pastSun.setDate(d.getDate() - daysToMon - 1);
+    const pastMon = new Date(pastSun); pastMon.setDate(pastSun.getDate() - 6);
+    return { from: _fmt(pastMon), to: _fmt(pastSun) };
+  }
+  if (filter === "month") {
+    const d = new Date(_today); d.setDate(1);
+    return { from: _fmt(d), to: DEMO_TODAY };
+  }
+  if (filter === "custom") {
+    const f = customFrom ? customFrom.trim() : "";
+    const t = customTo   ? customTo.trim()   : "";
+    if (f) return { from: f, to: (t && t < DEMO_TODAY) ? t : DEMO_TODAY };
+  }
+  return null;
+}
+
+/* Every weekday (Mon–Fri) YYYY-MM-DD in an inclusive range, capped at today.
+   Weekends are excluded — they never require the 8-hour log. */
+function weekdaysInRange(range) {
+  if (!range) return [];
+  const out = [];
+  const end = new Date(((range.to < DEMO_TODAY ? range.to : DEMO_TODAY)) + "T00:00:00");
+  for (let d = new Date(range.from + "T00:00:00"); d <= end; d.setDate(d.getDate() + 1)) {
+    const dow = d.getDay();
+    if (dow !== 0 && dow !== 6) out.push(_fmt(d));
+  }
+  return out;
+}
+
+/* Set of userIds who logged at least REQUIRED_DAILY_MINS (8h) across the given
+   single-day reports. Used by the Report Status trackers so "done" matches the
+   8-hour rule used by the Missing Reports cards, not just "submitted anything". */
+function fullDayUserIds(dayReports) {
+  const mins = {};
+  (dayReports || []).forEach(r => { mins[r.userId] = (mins[r.userId] || 0) + (parseInt(r.minutes) || 0); });
+  return new Set(Object.keys(mins).filter(uid => mins[uid] >= REQUIRED_DAILY_MINS));
+}
+
 /* Returns a compact "DD Mon – DD Mon" range string for week/month filters, null otherwise */
 function getFilterDateStr(filter) {
   const fmt = dt => dt.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
@@ -578,7 +631,10 @@ function generateNotifs(reports, users, role, currentUser) {
 function Avatar({ initials, index = 0, size = 32, radius = 8, style = {} }) {
   const [a, b] = AVC[index % AVC.length];
   return (
-    <div style={{ width: size, height: size, borderRadius: radius, background: `linear-gradient(135deg,${a},${b})`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: size * 0.32, fontWeight: 700, color: "#fff", flexShrink: 0, ...style }}>
+    <div
+      onMouseEnter={e => { e.currentTarget.style.transform = "scale(1.12)"; e.currentTarget.style.boxShadow = `0 0 0 3px ${a}33`; }}
+      onMouseLeave={e => { e.currentTarget.style.transform = "none"; e.currentTarget.style.boxShadow = "none"; }}
+      style={{ width: size, height: size, borderRadius: radius, background: `linear-gradient(135deg,${a},${b})`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: size * 0.32, fontWeight: 700, color: "#fff", flexShrink: 0, transition: "transform .2s cubic-bezier(.34,1.56,.64,1), box-shadow .2s ease", ...style }}>
       {initials}
     </div>
   );
@@ -601,23 +657,42 @@ function RoleBadge({ role }) {
 }
 
 /*  STAT CARD  */
+function useCountUp(target) {
+  const num = typeof target === "number" ? target : parseInt(target);
+  const isNum = !isNaN(num) && typeof target !== "string";
+  const [display, setDisplay] = useState(isNum ? 0 : target);
+  useEffect(() => {
+    if (!isNum) { setDisplay(target); return; }
+    let start = 0; const duration = 700; const startTime = performance.now();
+    const step = now => {
+      const p = Math.min((now - startTime) / duration, 1);
+      const ease = 1 - Math.pow(1 - p, 3);
+      setDisplay(Math.round(ease * num));
+      if (p < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }, [num, isNum, target]);
+  return isNum ? display : target;
+}
+
 function StatCard({ icon, label, value, sub, color, trend, delay = "" }) {
   const [hovered, setHovered] = useState(false);
+  const displayed = useCountUp(value);
   return (
     <div
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      style={{ background: hovered ? C.cardHov : C.card, border: `1px solid ${hovered ? color + "40" : C.border}`, borderRadius: 14, padding: "20px 22px", position: "relative", overflow: "hidden", transition: "all .2s" }}
+      style={{ background: hovered ? C.cardHov : C.card, border: `1px solid ${hovered ? color + "55" : C.border}`, borderRadius: 14, padding: "20px 22px", position: "relative", overflow: "hidden", cursor: "default", transition: "transform .25s cubic-bezier(.34,1.56,.64,1), box-shadow .25s ease, border-color .2s ease, background .2s ease", transform: hovered ? "translateY(-4px)" : "none", boxShadow: hovered ? `0 16px 32px -12px ${color}66, 0 4px 10px -4px rgba(0,0,0,.06)` : "0 1px 2px rgba(0,0,0,.03)", animation: `wpFadeInUp .45s ease ${delay || "0s"} backwards` }}
     >
-      <div style={{ position: "absolute", top: -18, right: -18, width: 90, height: 90, borderRadius: "50%", background: `${color}10` }} />
+      <div style={{ position: "absolute", top: -18, right: -18, width: 90, height: 90, borderRadius: "50%", background: `${color}10`, transition: "transform .4s ease", transform: hovered ? "scale(1.3)" : "scale(1)" }} />
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 14 }}>
-        <div style={{ width: 42, height: 42, borderRadius: 11, background: `${color}18`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 19 }}>{icon}</div>
+        <div style={{ width: 42, height: 42, borderRadius: 11, background: `${color}18`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 19, transition: "transform .3s cubic-bezier(.34,1.56,.64,1)", transform: hovered ? "scale(1.1) rotate(-4deg)" : "none" }}>{icon}</div>
         {trend !== undefined && <span style={{ fontSize: 11, color: trend >= 0 ? C.green : C.red, background: trend >= 0 ? `${C.green}15` : `${C.red}15`, padding: "3px 8px", borderRadius: 20, fontFamily: MONO, fontWeight: 600 }}>{trend >= 0 ? "↗" : "↘"}{Math.abs(trend)}%</span>}
       </div>
-      <div style={{ fontFamily: SYNE, fontSize: 28, fontWeight: 700, color: "#0A0A0A", marginBottom: 3 }}>{value}</div>
+      <div style={{ fontFamily: SYNE, fontSize: 28, fontWeight: 700, color: "#0A0A0A", marginBottom: 3 }}>{displayed}</div>
       <div style={{ fontSize: 13, fontWeight: 600, color: C.dim, marginBottom: 2 }}>{label}</div>
       {sub && <div style={{ fontSize: 11, color: C.muted, fontFamily: MONO }}>{sub}</div>}
-      <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 2, background: `linear-gradient(90deg,${color},transparent)` }} />
+      <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: hovered ? 3 : 2, background: `linear-gradient(90deg,${color},transparent)`, opacity: hovered ? 1 : .65, transition: "height .25s ease, opacity .25s ease" }} />
     </div>
   );
 }
@@ -639,7 +714,9 @@ function DateFilter({ filter, setFilter, customFrom, setCustomFrom, customTo, se
     <div style={{ display: "flex", gap: 7, alignItems: "center", flexWrap: "wrap" }}>
       {[["today","📅 Today"],["current_week","📆 Current Week"],["past_week","📅 Past Week"],["month","🗓️ Month"],["all","All Time"],["custom","✏️ Custom"]].map(([k, l]) => (
         <button key={k} onClick={() => setFilter(k)}
-          style={{ padding: "6px 13px", borderRadius: 7, border: `1px solid ${filter === k ? C.accent : C.border}`, background: filter === k ? "rgba(59,130,246,.15)" : "transparent", color: filter === k ? C.accent : C.muted, fontSize: 11, fontWeight: 600, cursor: "pointer", transition: "all .15s" }}>
+          onMouseEnter={e => { if (filter !== k) { e.currentTarget.style.background = "rgba(59,130,246,.07)"; e.currentTarget.style.borderColor = `${C.accent}55`; e.currentTarget.style.color = C.dim; e.currentTarget.style.transform = "translateY(-1px)"; } }}
+          onMouseLeave={e => { if (filter !== k) { e.currentTarget.style.background = "transparent"; e.currentTarget.style.borderColor = C.border; e.currentTarget.style.color = C.muted; e.currentTarget.style.transform = "none"; } }}
+          style={{ padding: "6px 13px", borderRadius: 7, border: `1px solid ${filter === k ? C.accent : C.border}`, background: filter === k ? "rgba(59,130,246,.15)" : "transparent", color: filter === k ? C.accent : C.muted, fontSize: 11, fontWeight: 600, cursor: "pointer", transition: "all .15s", boxShadow: filter === k ? `0 2px 8px -2px ${C.accent}55` : "none" }}>
           {l}
         </button>
       ))}
@@ -694,15 +771,27 @@ function LogTimeForm({ user, users = [], addReport }) {
   const toggleLoc = loc => {
     setForm(f => {
       const cur = f.locations;
+      /* Drop the auto "On Leave" default when leaving Leave mode (keeps custom text) */
+      const clearLeaveDesc = d => (d === "On Leave" ? "" : d);
       if (loc === "Leave") {
-        /* Selecting Leave clears everything else */
-        return { ...f, locations: cur.includes("Leave") ? [] : ["Leave"] };
+        const turningOn = !cur.includes("Leave");
+        return {
+          ...f,
+          /* Selecting Leave clears everything else */
+          locations: turningOn ? ["Leave"] : [],
+          /* Default description to "On Leave" (only when empty — still editable) */
+          description: turningOn
+            ? (f.description.trim() === "" ? "On Leave" : f.description)
+            : clearLeaveDesc(f.description),
+        };
       }
       /* Selecting a normal location clears Leave if present */
-      const without = cur.filter(l => l !== "Leave");
+      const hadLeave = cur.includes("Leave");
+      const without  = cur.filter(l => l !== "Leave");
       return {
         ...f,
         locations: without.includes(loc) ? without.filter(l => l !== loc) : [...without, loc],
+        description: hadLeave ? clearLeaveDesc(f.description) : f.description,
       };
     });
   };
@@ -719,10 +808,9 @@ function LogTimeForm({ user, users = [], addReport }) {
     if (form.locations.length === 0) { setFormErr("Please select at least one location."); return; }
     if (!isLeave && !form.task)      { setFormErr("Please select a task type."); return; }
     if (!form.description.trim())    { setFormErr("Please enter a description."); return; }
-    if (!isLeave) {
-      if (!form.minutes || isNaN(totalMins) || totalMins < 1 || totalMins > 1440) {
-        setFormErr("Please enter total minutes between 1 and 1440."); return;
-      }
+    /* Minutes are now required for Leave too (Time Off is still logged time) */
+    if (!form.minutes || isNaN(totalMins) || totalMins < 1 || totalMins > 1440) {
+      setFormErr("Please enter total minutes between 1 and 1440."); return;
     }
     setFormErr("");
     setSubmitting(true);
@@ -743,11 +831,11 @@ function LogTimeForm({ user, users = [], addReport }) {
             date:        form.date  || DEMO_TODAY,
             project:     isLeave ? "" : form.project,
             jiraNo:      isLeave ? "" : form.jiraNo,
-            task:        isLeave ? "Leave" : form.task,
+            task:        isLeave ? "Time Off" : form.task,
             location:    loc,
             startTime:   "09:00",
             endTime:     "17:00",
-            minutes:     isLeave ? 0 : minsPerLoc,
+            minutes:     minsPerLoc,
             description: form.description || (isLeave ? "Leave" : "Work logged"),
           })
         )
@@ -793,7 +881,7 @@ function LogTimeForm({ user, users = [], addReport }) {
         </div>
 
         {/* Row 2 — Location multi-select + Task Type */}
-        <div style={{ display: "grid", gridTemplateColumns: isLeave ? "1fr" : "3fr 2fr", gap: 12, alignItems: "start" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "3fr 2fr", gap: 12, alignItems: "start" }}>
 
           {/* Custom multi-select dropdown */}
           <div style={{ display: "flex", flexDirection: "column" }} ref={locRef}>
@@ -858,23 +946,28 @@ function LogTimeForm({ user, users = [], addReport }) {
             )}
           </div>
 
-          {/* Task Type — hidden for Leave */}
-          {!isLeave && (
-            <div style={{ display: "flex", flexDirection: "column" }}>
-              <label style={lbl}>TASK TYPE</label>
+          {/* Task Type — auto-set to "Time Off" (read-only) when on Leave */}
+          <div style={{ display: "flex", flexDirection: "column" }}>
+            <label style={lbl}>TASK TYPE</label>
+            {isLeave ? (
+              <select value="Time Off" disabled title="Automatically set to Time Off for Leave"
+                style={{ ...inp, cursor: "not-allowed", appearance: "none", WebkitAppearance: "none", height: 42, boxSizing: "border-box", opacity: .85 }}>
+                <option value="Time Off">{TICO["Time Off"] || ""} Time Off</option>
+              </select>
+            ) : (
               <select value={form.task} onChange={e => setForm(f => ({ ...f, task: e.target.value }))}
                 style={{ ...inp, cursor: "pointer", appearance: "none", WebkitAppearance: "none", height: 42, boxSizing: "border-box" }}>
                 <option value="">Select task type...</option>
                 {TASK_OPTS.map(t => <option key={t} value={t}>{TICO[t] || ""} {t}</option>)}
               </select>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
         {/* Leave notice */}
         {isLeave && (
           <div style={{ padding: "10px 14px", borderRadius: 8, background: "rgba(245,158,11,.08)", border: `1px solid ${C.amber}40`, fontSize: 11, color: C.amber, fontFamily: MONO }}>
-            🏖️ Leave selected — only Date and Description are required.
+            🏖️ Leave selected — Task is set to Time Off automatically. Enter Date, Minutes and Description.
           </div>
         )}
 
@@ -886,30 +979,32 @@ function LogTimeForm({ user, users = [], addReport }) {
           </div>
         )}
 
-        {/* Row 3 — Project + Jira + Minutes (hidden for Leave) */}
-        {!isLeave && (
-          <div style={{ display: "grid", gridTemplateColumns: "2fr 1.4fr 1.2fr", gap: 12, alignItems: "start" }}>
-            <div style={{ display: "flex", flexDirection: "column" }}>
-              <label style={lbl}>PROJECT <span style={{ color: C.muted, fontWeight: 400 }}>(optional)</span></label>
-              <input type="text" placeholder="e.g. Platform Migration..." value={form.project}
-                onChange={e => setForm(f => ({ ...f, project: e.target.value }))} style={{ ...inp, height: 42, boxSizing: "border-box" }} />
-            </div>
-            <div style={{ display: "flex", flexDirection: "column" }}>
-              <label style={lbl}>JIRA NO <span style={{ color: C.muted, fontWeight: 400 }}>(optional)</span></label>
-              <input type="text" placeholder="e.g. ABC-123" value={form.jiraNo}
-                onChange={e => setForm(f => ({ ...f, jiraNo: e.target.value }))} style={{ ...inp, height: 42, boxSizing: "border-box" }} />
-            </div>
-            <div style={{ display: "flex", flexDirection: "column" }}>
-              <label style={lbl}>MINUTES <span style={{ color: C.muted, fontWeight: 400 }}>(total)</span></label>
-              <input type="number" placeholder="0–1440" value={form.minutes} min="1" max="1440"
-                onChange={e => {
-                  const val = e.target.value;
-                  if (val === "" || (parseInt(val) >= 1 && parseInt(val) <= 1440)) setForm(f => ({ ...f, minutes: val }));
-                }}
-                style={{ ...inp, color: form.minutes ? (parseInt(form.minutes) > 1440 ? C.red : C.green) : "#0A0A0A", height: 42, boxSizing: "border-box" }} />
-            </div>
+        {/* Row 3 — Project + Jira (hidden for Leave) + Minutes (always shown) */}
+        <div style={{ display: "grid", gridTemplateColumns: isLeave ? "1fr" : "2fr 1.4fr 1.2fr", gap: 12, alignItems: "start" }}>
+          {!isLeave && (
+            <>
+              <div style={{ display: "flex", flexDirection: "column" }}>
+                <label style={lbl}>PROJECT <span style={{ color: C.muted, fontWeight: 400 }}>(optional)</span></label>
+                <input type="text" placeholder="e.g. Platform Migration..." value={form.project}
+                  onChange={e => setForm(f => ({ ...f, project: e.target.value }))} style={{ ...inp, height: 42, boxSizing: "border-box" }} />
+              </div>
+              <div style={{ display: "flex", flexDirection: "column" }}>
+                <label style={lbl}>JIRA NO <span style={{ color: C.muted, fontWeight: 400 }}>(optional)</span></label>
+                <input type="text" placeholder="e.g. ABC-123" value={form.jiraNo}
+                  onChange={e => setForm(f => ({ ...f, jiraNo: e.target.value }))} style={{ ...inp, height: 42, boxSizing: "border-box" }} />
+              </div>
+            </>
+          )}
+          <div style={{ display: "flex", flexDirection: "column" }}>
+            <label style={lbl}>MINUTES <span style={{ color: C.muted, fontWeight: 400 }}>(total)</span></label>
+            <input type="number" placeholder="0–1440" value={form.minutes} min="1" max="1440"
+              onChange={e => {
+                const val = e.target.value;
+                if (val === "" || (parseInt(val) >= 1 && parseInt(val) <= 1440)) setForm(f => ({ ...f, minutes: val }));
+              }}
+              style={{ ...inp, color: form.minutes ? (parseInt(form.minutes) > 1440 ? C.red : C.green) : "#0A0A0A", height: 42, boxSizing: "border-box" }} />
           </div>
-        )}
+        </div>
 
         {/* Row 4 — Description */}
         <div>
@@ -928,6 +1023,8 @@ function LogTimeForm({ user, users = [], addReport }) {
 
         {/* Submit */}
         <button onClick={submit} disabled={done || submitting}
+          onMouseEnter={e => { if (!done && !submitting) { e.currentTarget.style.transform = "translateY(-2px)"; e.currentTarget.style.boxShadow = `0 12px 26px -8px ${C.accent}99`; } }}
+          onMouseLeave={e => { e.currentTarget.style.transform = "none"; e.currentTarget.style.boxShadow = "none"; }}
           style={{ padding: "12px", borderRadius: 9, border: "none", background: done ? C.green : GRAD_ACC, color: "#fff", fontSize: 13, fontWeight: 700, fontFamily: SYNE, cursor: (done || submitting) ? "not-allowed" : "pointer", transition: "all .3s", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, opacity: submitting ? 0.75 : 1 }}>
           {done
             ? "✓ Logged Successfully!"
@@ -979,8 +1076,8 @@ function ReportsTable({ reports, users = [], title = "📋 Work Reports", showRe
                 <tr key={r.id}
                   style={{ borderTop: `1px solid ${C.border}`, cursor: onRowClick ? "pointer" : "default" }}
                   onClick={() => onRowClick && onRowClick(r)}
-                  onMouseEnter={e => e.currentTarget.style.background = "#FDFAF7"}
-                  onMouseLeave={e => e.currentTarget.style.background = ""}>
+                  onMouseEnter={e => { e.currentTarget.style.background = "rgba(59,130,246,.06)"; e.currentTarget.style.boxShadow = `inset 3px 0 0 ${C.accent}`; }}
+                  onMouseLeave={e => { e.currentTarget.style.background = ""; e.currentTarget.style.boxShadow = ""; }}>
 
                   <td style={{ ...TD, color: C.muted, fontFamily: MONO, whiteSpace: "nowrap" }}>
                     {fmtDate(r.date)}
@@ -1097,8 +1194,8 @@ function MissingTracker({ emps, submitted, dateLabel, trackerDate, setTrackerDat
           )}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={{ fontSize: 11, padding: "3px 9px", borderRadius: 12, background: `${C.green}15`, color: C.green, fontFamily: MONO, border: `1px solid ${C.green}25` }}>✅ {present.length} submitted</span>
-          <span style={{ fontSize: 11, padding: "3px 9px", borderRadius: 12, background: `${C.red}15`, color: C.red, fontFamily: MONO, border: `1px solid ${C.red}25` }}>⚠️ {missing.length} missing</span>
+          <span title="Logged a full 8 hours on this day" style={{ fontSize: 11, padding: "3px 9px", borderRadius: 12, background: `${C.green}15`, color: C.green, fontFamily: MONO, border: `1px solid ${C.green}25` }}>✅ {present.length} done (8h)</span>
+          <span title="Logged under 8 hours on this day" style={{ fontSize: 11, padding: "3px 9px", borderRadius: 12, background: `${C.red}15`, color: C.red, fontFamily: MONO, border: `1px solid ${C.red}25` }}>⚠️ {missing.length} missing</span>
           <select value={sortMode} onChange={e => setSortMode(e.target.value)}
             style={{ padding: "4px 9px", borderRadius: 7, border: `1px solid ${C.border}`, background: "#FAF7F4", color: C.dim, fontSize: 10, outline: "none", fontFamily: MONO, cursor: "pointer" }}>
             <option value="recent">🕘 By Recent</option>
@@ -1109,8 +1206,12 @@ function MissingTracker({ emps, submitted, dateLabel, trackerDate, setTrackerDat
       <div style={{ padding: "12px 18px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
         {sortedEmps.map((e, i) => {
           const has = submitted.has(e.id);
+          const col = has ? C.green : C.red;
           return (
-            <div key={e.id} style={{ display: "flex", alignItems: "center", gap: 9, padding: "9px 12px", borderRadius: 9, border: `1px solid ${has ? C.green + "30" : C.red + "30"}`, background: has ? `${C.green}06` : `${C.red}06` }}>
+            <div key={e.id}
+              onMouseEnter={ev => { ev.currentTarget.style.transform = "translateY(-2px)"; ev.currentTarget.style.boxShadow = `0 8px 20px -8px ${col}55`; ev.currentTarget.style.borderColor = `${col}55`; }}
+              onMouseLeave={ev => { ev.currentTarget.style.transform = "none"; ev.currentTarget.style.boxShadow = "none"; ev.currentTarget.style.borderColor = `${col}30`; }}
+              style={{ display: "flex", alignItems: "center", gap: 9, padding: "9px 12px", borderRadius: 9, border: `1px solid ${col}30`, background: has ? `${C.green}06` : `${C.red}06`, transition: "transform .2s cubic-bezier(.34,1.56,.64,1), box-shadow .2s ease, border-color .2s ease", cursor: "default" }}>
               <Avatar initials={e.avatar} index={i} size={28} radius={7} />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 12, fontWeight: 600, color: "#0A0A0A", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{e.name}</div>
@@ -1253,7 +1354,7 @@ function AdminDashboard({ user, reports, users }) {
   const [leadTrackerDate, setLeadTrackerDate] = useState(DEMO_TODAY);
   const allLeads         = users.filter(u => u.role === "lead");
   const leadTrackerReps  = reports.filter(r => r.date === leadTrackerDate && allLeads.some(l => l.id === r.userId));
-  const leadSubmittedIds = new Set(leadTrackerReps.map(r => r.userId));
+  const leadSubmittedIds = fullDayUserIds(leadTrackerReps); // "done" = logged a full 8h that day
   const leadTrackerLabel = leadTrackerDate === DEMO_TODAY ? "Today" : leadTrackerDate;
 
   /*  Dynamic current Mon-Sun week dates  */
@@ -1267,6 +1368,9 @@ function AdminDashboard({ user, reports, users }) {
   /*  Team Distribution from live users state  */
   const allTeams = [...new Set(allEmployees.map(u => u.team).filter(Boolean))].sort();
   const teamData = allTeams.map(team => ({ name: team, value: allEmployees.filter(u => u.team === team).length }));
+  /* 10 distinct, well-separated hues so teams never share a colour (teams are
+     dynamic, so we cycle a wide palette rather than hard-code per name). */
+  const TEAM_COLORS = ["#3B82F6", "#10B981", "#EC4899", "#F59E0B", "#06B6D4", "#8B5CF6", "#84CC16", "#EF4444", "#14B8A6", "#F97316"];
 
   return (
     <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 20 }}>
@@ -1302,13 +1406,13 @@ function AdminDashboard({ user, reports, users }) {
         <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 14, padding: "16px 18px" }}>
           <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A", marginBottom: 2 }}>🥧 Team Distribution</div>
           <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, marginBottom: 10 }}>Employees per team</div>
-          <ResponsiveContainer width="100%" height={210}>
-            <PieChart>
-              <Pie data={teamData} cx="50%" cy="42%" innerRadius={48} outerRadius={72} dataKey="value">
-                {teamData.map((_, i) => <Cell key={i} fill={AVC[i % AVC.length][0]} />)}
+          <ResponsiveContainer width="100%" height={280}>
+            <PieChart margin={{ top: 8, bottom: 0, left: 0, right: 0 }}>
+              <Pie data={teamData} cx="50%" cy="38%" innerRadius={46} outerRadius={68} dataKey="value">
+                {teamData.map((_, i) => <Cell key={i} fill={TEAM_COLORS[i % TEAM_COLORS.length]} />)}
               </Pie>
               <Tooltip content={<ChartTooltip />} />
-              <Legend iconType="circle" iconSize={8} verticalAlign="bottom" align="center" wrapperStyle={{ paddingTop: 12, fontSize: 11 }} formatter={v => <span style={{ color: C.dim, fontSize: 11 }}>{v}</span>} />
+              <Legend iconType="circle" iconSize={8} verticalAlign="bottom" align="center" wrapperStyle={{ paddingTop: 12, fontSize: 11, lineHeight: "20px" }} formatter={v => <span style={{ color: C.dim, fontSize: 11 }}>{v}</span>} />
             </PieChart>
           </ResponsiveContainer>
         </div>
@@ -1357,6 +1461,20 @@ function LeadDashboard({ user, reports, users = [], addReport, editReport }) {
   const todayIds = new Set(todayReports.map(r => r.userId));
   const reportedCount = myEmps.filter(e => todayIds.has(e.id)).length;
   const totalMins = todayReports.reduce((s, r) => s + r.minutes, 0);
+
+  /* "Missing Today" uses the SAME rule as Team Reports' Missing card so the two
+     screens agree: active members (lead + employees) who logged under 8h today.
+     Weekends require no hours, so nobody is "missing" on Sat/Sun. */
+  const todayIsWeekday = _today.getDay() !== 0 && _today.getDay() !== 6;
+  const minsTodayByUser = useMemo(() => {
+    const m = {};
+    todayReports.forEach(r => { m[r.userId] = (m[r.userId] || 0) + (parseInt(r.minutes) || 0); });
+    return m;
+  }, [todayReports]);
+  const scopeMembers = useMemo(() => [user, ...myEmps].filter(m => m.status !== "inactive"), [user, myEmps]);
+  const missingToday = todayIsWeekday
+    ? scopeMembers.filter(m => (minsTodayByUser[m.id] || 0) < REQUIRED_DAILY_MINS).length
+    : 0;
   /*  Dynamic current Mon-Sun week dates (same logic as AdminDashboard)  */
   const leadWeekStart = new Date(_today);
   const leadDow = _today.getDay(); // 0=Sun..6=Sat
@@ -1399,7 +1517,7 @@ function LeadDashboard({ user, reports, users = [], addReport, editReport }) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 14 }}>
         <StatCard icon="👥" label="Team Members"  value={myEmps.length}                       sub="Direct reports"    color={C.accent} trend={0} />
         <StatCard icon="✅" label="Reported Today" value={`${reportedCount}/${myEmps.length}`} sub="Submissions today" color={C.green}  trend={0} />
-        <StatCard icon="⚠️" label="Missing Today"  value={myEmps.length - reportedCount}       sub="Not yet submitted" color={C.red}    trend={0} />
+        <StatCard icon="⚠️" label="Missing Today"  value={missingToday}                        sub="Under 8h logged today" color={C.red}    trend={0} />
         <StatCard icon="⏱️"  label="Team Hours"    value={fmtMins(totalMins)}    sub="Logged today"      color={C.cyan}   trend={0} />
       </div>
 
@@ -1659,6 +1777,68 @@ function EmployeeDashboard({ user, reports, addReport, editReport }) {
 
 /*  TEAM REPORTS PAGE (LEAD)  */
 /*  REPORT EXPORT MODAL  */
+/*  Reusable Excel export  builds the .xlsx from a list of reports and triggers
+    the (Electron-safe) download. Used both by the configurable ReportExportModal
+    (employee) and by the direct "Download Report" buttons on the Lead/Admin pages
+    which export exactly what the Date & team filter currently shows. */
+function exportReportsToExcel(reportList, users, fileName) {
+  const allUsers = [...users];
+  const totalMins = reportList.reduce((s, r) => s + (parseInt(r.minutes) || 0), 0);
+
+  const rows = reportList.map(r => {
+    const person = allUsers.find(u => u.id === r.userId);
+    const hrs    = ((parseInt(r.minutes) || 0) / 60).toFixed(2);
+    return {
+      "Name":           person?.name     || "",
+      "Email ID":       person?.email    || r.email || "",
+      "Role":           r.userRole       || "",
+      "Team":           person?.team     || "",
+      "Date":           r.date           || "",
+      "Location":       r.location       || "",
+      "Project Name":   r.project        || "",
+      "JIRA No":        r.jiraNo         || "",
+      "Task Type":      r.task           || "",
+      "Minutes Worked": r.minutes        || 0,
+      "Hours Worked":   parseFloat(hrs)  || 0,
+      "Description":    r.description    || "",
+    };
+  });
+  rows.push({
+    "Name": "", "Email ID": "", "Role": "", "Team": "",
+    "Date": "", "Location": "", "Project Name": "", "JIRA No": "", "Task Type": "",
+    "Minutes Worked": "", "Hours Worked": "", "Description": ""
+  });
+  rows.push({
+    "Name": "TOTAL", "Email ID": `${reportList.length} records`,
+    "Role": "", "Team": "",
+    "Date": "", "Location": "", "Project Name": "", "JIRA No": "", "Task Type": "",
+    "Minutes Worked": totalMins,
+    "Hours Worked": parseFloat((totalMins / 60).toFixed(2)),
+    "Description": ""
+  });
+
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws["!cols"] = [
+    { wch: 20 }, { wch: 28 }, { wch: 10 }, { wch: 14 }, { wch: 14 }, { wch: 12 },
+    { wch: 26 }, { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 14 }, { wch: 60 },
+  ];
+  ["A1","B1","C1","D1","E1","F1","G1","H1","I1","J1","K1","L1"].forEach(ref => {
+    if (ws[ref]) ws[ref].s = { font: { bold: true }, fill: { fgColor: { rgb: "1E3A5F" } }, alignment: { horizontal: "center" } };
+  });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Timezen Report");
+
+  /* Base64 data URI keeps the download inside the renderer (Electron-safe). */
+  const wbout   = XLSX.write(wb, { bookType: "xlsx", type: "base64" });
+  const dataUri = `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${wbout}`;
+  const a = document.createElement("a");
+  a.href     = dataUri;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
 function ReportExportModal({ role, user, reports, users, onClose }) {
 
   /*  Deduplicated user list (deduped by id from live DB users)  */
@@ -1781,74 +1961,7 @@ function ReportExportModal({ role, user, reports, users, onClose }) {
                          ? (allUsers.find(u => u.id === [...selectedIds][0])?.name || "Unknown").replace(/\s/g,"_")
                          : `${selectedIds.size}Members`;
     const fileName = `WorkPulse_${teamPart}_${memberPart}_${label}.xlsx`;
-
-    const rows = filteredReports.map(r => {
-      const person = allUsers.find(u => u.id === r.userId);
-      const hrs    = ((parseInt(r.minutes) || 0) / 60).toFixed(2);
-      return {
-        "Name":           person?.name     || "",
-        "Email ID":       person?.email    || r.email || "",
-        "Role":           r.userRole       || "",
-        "Team":           person?.team     || "",
-        "Date":           r.date           || "",
-        "Location":       r.location       || "",
-        "Project Name":   r.project        || "",
-        "JIRA No":        r.jiraNo         || "",
-        "Task Type":      r.task           || "",
-        "Minutes Worked": r.minutes        || 0,
-        "Hours Worked":   parseFloat(hrs)  || 0,
-        "Description":    r.description    || "",
-      };
-    });
-    rows.push({
-      "Name": "", "Email ID": "", "Role": "", "Team": "",
-      "Date": "", "Location": "", "Project Name": "", "JIRA No": "", "Task Type": "",
-      "Minutes Worked": "", "Hours Worked": "", "Description": ""
-    });
-    rows.push({
-      "Name": "TOTAL", "Email ID": `${filteredReports.length} records`,
-      "Role": "", "Team": "",
-      "Date": "", "Location": "", "Project Name": "", "JIRA No": "", "Task Type": "",
-      "Minutes Worked": totalMins,
-      "Hours Worked": parseFloat((totalMins / 60).toFixed(2)),
-      "Description": ""
-    });
-
-    const ws = XLSX.utils.json_to_sheet(rows);
-    ws["!cols"] = [
-      { wch: 20 }, // Name
-      { wch: 28 }, // Email ID
-      { wch: 10 }, // Role
-      { wch: 14 }, // Team
-      { wch: 14 }, // Date
-      { wch: 12 }, // Location
-      { wch: 26 }, // Project Name
-      { wch: 16 }, // JIRA No
-      { wch: 18 }, // Task Type
-      { wch: 16 }, // Minutes Worked
-      { wch: 14 }, // Hours Worked
-      { wch: 60 }, // Description
-    ];
-    ["A1","B1","C1","D1","E1","F1","G1","H1","I1","J1","K1","L1"].forEach(ref => {
-      if (ws[ref]) ws[ref].s = { font: { bold: true }, fill: { fgColor: { rgb: "1E3A5F" } }, alignment: { horizontal: "center" } };
-    });
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Timezen Report");
-
-    /*  Electron-safe download 
-       Blob URLs are intercepted by Electron's main-process download handler
-       which then tries to load the .xlsx through Node's ESM module loader,
-       causing ERR_UNKNOWN_FILE_EXTENSION.
-       Base64 data URIs stay 100% inside the renderer process  no file-
-       system or Node module involvement  so Electron never sees the path. */
-    const wbout  = XLSX.write(wb, { bookType: "xlsx", type: "base64" });
-    const dataUri = `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${wbout}`;
-    const a = document.createElement("a");
-    a.href     = dataUri;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    exportReportsToExcel(filteredReports, allUsers, fileName);
     onClose();
   };
 
@@ -1857,9 +1970,9 @@ function ReportExportModal({ role, user, reports, users, onClose }) {
   const chip  = (active) => ({ padding: "7px 14px", borderRadius: 7, border: `1px solid ${active ? C.accent : C.border}`, background: active ? `${C.accent}18` : "transparent", color: active ? C.accent : C.dim, fontSize: 11, fontWeight: active ? 700 : 500, cursor: "pointer", fontFamily: MONO, transition: "all .15s" });
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.82)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: 20 }}
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.82)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: 20, animation: "wpFadeIn .2s ease", backdropFilter: "blur(2px)" }}
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={{ background: "#FFFFFF", border: `1px solid ${C.border}`, borderRadius: 18, width: "100%", maxWidth: 580, maxHeight: "90vh", overflow: "hidden", display: "flex", flexDirection: "column", boxShadow: "0 32px 100px rgba(0,0,0,.7)" }}>
+      <div style={{ background: "#FFFFFF", border: `1px solid ${C.border}`, borderRadius: 18, width: "100%", maxWidth: 580, maxHeight: "90vh", overflow: "hidden", display: "flex", flexDirection: "column", boxShadow: "0 32px 100px rgba(0,0,0,.7)", animation: "wpPop .32s cubic-bezier(.34,1.56,.64,1)" }}>
 
         {/*  Header  */}
         <div style={{ padding: "18px 24px", borderBottom: `1px solid ${C.border}`, background: "linear-gradient(135deg,rgba(59,130,246,.12),rgba(99,102,241,.07))", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>
@@ -2057,7 +2170,7 @@ function ReportDetailModal({ report, users, onClose }) {
   const reporterName = person?.name || report.name || "Unknown";
   const reporterRole = report.userRole || person?.role || "";
 
-  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.72)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 20 };
+  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.72)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 20, animation: "wpFadeIn .2s ease", backdropFilter: "blur(2px)" };
 
   const Field = ({ label, value, wide }) => (
     <div style={{ gridColumn: wide ? "1 / -1" : undefined, background: "#F5F1EC", borderRadius: 9, padding: "11px 14px", border: `1px solid ${C.border}` }}>
@@ -2068,7 +2181,7 @@ function ReportDetailModal({ report, users, onClose }) {
 
   return (
     <div style={ovl} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, width: "100%", maxWidth: 520, overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,.55)", maxHeight: "90vh", display: "flex", flexDirection: "column" }}>
+      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, width: "100%", maxWidth: 520, overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,.55)", maxHeight: "90vh", display: "flex", flexDirection: "column", animation: "wpPop .32s cubic-bezier(.34,1.56,.64,1)" }}>
 
         {/* Header */}
         <div style={{ background: "linear-gradient(135deg,#3B82F6 0%,#6366F1 60%,#0EA5E9 100%)", padding: "18px 20px 16px", flexShrink: 0 }}>
@@ -2145,15 +2258,19 @@ function MultiSelectDropdown({ options, selected, onChange, placeholder, colorAc
   return (
     <div style={{ position: "relative" }} ref={ref}>
       <div onClick={() => setOpen(o => !o)}
-        style={{ padding: "6px 12px", borderRadius: 7, border: `1px solid ${isActive ? col : C.border}`, background: "#FAF7F4", color: isActive ? col : "#0A0A0A", fontSize: 11, fontFamily: MONO, cursor: "pointer", display: "flex", alignItems: "center", gap: 8, whiteSpace: "nowrap", minWidth: minWidth || 120, userSelect: "none" }}>
+        onMouseEnter={e => { if (!isActive) { e.currentTarget.style.borderColor = `${col}66`; e.currentTarget.style.background = "#FFFFFF"; } }}
+        onMouseLeave={e => { if (!isActive) { e.currentTarget.style.borderColor = C.border; e.currentTarget.style.background = "#FAF7F4"; } }}
+        style={{ padding: "6px 12px", borderRadius: 7, border: `1px solid ${isActive ? col : C.border}`, background: "#FAF7F4", color: isActive ? col : "#0A0A0A", fontSize: 11, fontFamily: MONO, cursor: "pointer", display: "flex", alignItems: "center", gap: 8, whiteSpace: "nowrap", minWidth: minWidth || 120, userSelect: "none", transition: "all .15s ease", boxShadow: isActive ? `0 2px 8px -3px ${col}66` : "none" }}>
         <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", maxWidth: 160 }}>{label}</span>
-        <span style={{ fontSize: 9, color: C.muted, flexShrink: 0 }}>{open ? "▲" : "▼"}</span>
+        <span style={{ fontSize: 9, color: C.muted, flexShrink: 0, transition: "transform .2s ease", transform: open ? "rotate(180deg)" : "none", display: "inline-block" }}>▼</span>
       </div>
       {open && (
-        <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, zIndex: 200, background: C.card, border: `1px solid ${C.border}`, borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,.12)", minWidth: "100%", maxHeight: 220, overflowY: "auto" }}>
+        <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, zIndex: 200, background: C.card, border: `1px solid ${C.border}`, borderRadius: 10, boxShadow: "0 8px 24px rgba(0,0,0,.12)", minWidth: "100%", maxHeight: 220, overflowY: "auto", animation: "wpFadeInUp .18s ease", transformOrigin: "top" }}>
           {isActive && (
             <div onClick={() => onChange([])}
-              style={{ padding: "7px 14px", fontSize: 10, color: C.red, fontFamily: MONO, cursor: "pointer", borderBottom: `1px solid ${C.border}`, fontWeight: 700 }}>
+              onMouseEnter={e => { e.currentTarget.style.background = `${C.red}12`; }}
+              onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
+              style={{ padding: "7px 14px", fontSize: 10, color: C.red, fontFamily: MONO, cursor: "pointer", borderBottom: `1px solid ${C.border}`, fontWeight: 700, transition: "background .15s ease" }}>
               ✕ Clear all
             </div>
           )}
@@ -2194,7 +2311,6 @@ function TeamReportsPage({ user, reports, users }) {
   const [taskFilter, setTaskFilter] = useState([]);
   const [projFilter, setProjFilter] = useState([]);
   const [q, setQ]                   = useState("");
-  const [showExport, setShowExport] = useState(false);
   const [viewReport, setViewReport] = useState(null);
   const [showMissing, setShowMissing] = useState(false);
 
@@ -2204,7 +2320,8 @@ function TeamReportsPage({ user, reports, users }) {
   /*  Report Status tracker  */
   const [trackerDate, setTrackerDate] = useState(DEMO_TODAY);
   const trackerReports     = useMemo(() => reports.filter(r => (r.leadId === leadId || r.userId === user.id) && r.date === trackerDate), [reports, leadId, user.id, trackerDate]);
-  const trackerSubmittedIds = useMemo(() => new Set(trackerReports.map(r => r.userId)), [trackerReports]);
+  /* "Done" = logged a full 8h that day (matches the Missing Reports rule). */
+  const trackerSubmittedIds = useMemo(() => fullDayUserIds(trackerReports), [trackerReports]);
   const trackerDateLabel   = trackerDate === DEMO_TODAY ? "Today" : trackerDate;
 
   /*  Unique projects for the project filter dropdown  */
@@ -2239,12 +2356,47 @@ function TeamReportsPage({ user, reports, users }) {
   const totalMins       = filteredRows.reduce((s, r) => s + (parseInt(r.minutes) || 0), 0);
   const empReporterIds  = new Set(filteredRows.filter(r => myEmps.some(e => e.id === r.userId)).map(r => r.userId));
   const uniqueReporters = empReporterIds.size;   // employees only  leads excluded
-  /* "Missing" follows the active date filter (Today / Current Week / etc.) — an
-     employee is missing if they submitted nothing in the selected date range.
-     Based on the team-wide date-scoped pool, independent of member/location/task filters. */
-  const periodSubmittedIds = useMemo(() => new Set(filterByDate(poolAll, filter, customFrom, customTo).map(r => r.userId)), [poolAll, filter, customFrom, customTo]);
-  const missingEmps     = useMemo(() => myEmps.filter(e => !periodSubmittedIds.has(e.id)), [myEmps, periodSubmittedIds]);
-  const missingCount    = missingEmps.length;
+  /* "Missing" = hasn't logged 8h (REQUIRED_DAILY_MINS) on every WEEKDAY in the
+     selected period. An employee is flagged if ANY weekday in the range is short.
+     Respects the MEMBER filter (poolByUser / scopedEmps) so it matches the other
+     cards; still ignores location/task filters (being short on hours is about
+     total time logged, not where/what the work was). */
+  /* Inactive members are never "missing"  exclude them from the missing computation.
+     Include the lead themselves (allTeamMembers = [lead, ...employees]) so the lead's
+     own hours are counted when "all members" is selected, not just the team's. */
+  const scopedEmps = useMemo(() => {
+    const base = allTeamMembers.filter(e => e.status !== "inactive");
+    return userFilter.length === 0 ? base : base.filter(e => userFilter.includes(e.id));
+  }, [allTeamMembers, userFilter]);
+
+  const periodWeekdays = useMemo(() => {
+    let range = getPeriodRange(filter, customFrom, customTo);
+    if (!range) {
+      /* "All Time" / open-ended custom: start from the earliest report in scope. */
+      const dates = poolByUser.map(r => r.date).filter(Boolean).sort();
+      range = { from: dates[0] || DEMO_TODAY, to: DEMO_TODAY };
+    }
+    return weekdaysInRange(range);
+  }, [filter, customFrom, customTo, poolByUser]);
+
+  /* userId -> { date -> total minutes that day } within the period (member-scoped) */
+  const minsByUserDay = useMemo(() => {
+    const m = {};
+    filterByDate(poolByUser, filter, customFrom, customTo).forEach(r => {
+      if (!m[r.userId]) m[r.userId] = {};
+      m[r.userId][r.date] = (m[r.userId][r.date] || 0) + (parseInt(r.minutes) || 0);
+    });
+    return m;
+  }, [poolByUser, filter, customFrom, customTo]);
+
+  const missingEmps = useMemo(() => scopedEmps
+    .map(e => {
+      const days = minsByUserDay[e.id] || {};
+      const shortDays = periodWeekdays.filter(day => (days[day] || 0) < REQUIRED_DAILY_MINS);
+      return { ...e, shortDays };
+    })
+    .filter(e => e.shortDays.length > 0), [scopedEmps, minsByUserDay, periodWeekdays]);
+  const missingCount = missingEmps.length;
   const dateLabel       = filter === "today" ? "Today" : filter === "current_week" ? "Current Week" : filter === "past_week" ? "Past Week" : filter === "month" ? "This Month"
     : filter === "custom" && customFrom ? (customTo ? `${customFrom}  ${customTo}` : `From ${customFrom}`) : "All Time";
 
@@ -2262,7 +2414,6 @@ function TeamReportsPage({ user, reports, users }) {
 
   return (
     <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
-      {showExport && <ReportExportModal role="lead" user={user} reports={filteredRows} users={users} onClose={() => setShowExport(false)} />}
       {viewReport && <ReportDetailModal report={viewReport} users={users} onClose={() => setViewReport(null)} />}
       {showMissing && <MissingReportsModal missingEmps={missingEmps} reports={poolAll} users={users} dateLabel={getFilterDateStr(filter) || (filter === "today" ? DEMO_TODAY : dateLabel)} onClose={() => setShowMissing(false)} />}
 
@@ -2298,9 +2449,19 @@ function TeamReportsPage({ user, reports, users }) {
             onChange={setTaskFilter}
             colorActive={C.purple}
           />
-          <button onClick={() => setShowExport(true)}
-            style={{ padding: "7px 14px", borderRadius: 8, border: `1px solid ${C.green}50`, background: `${C.green}12`, color: C.green, fontSize: 11, fontWeight: 700, cursor: "pointer", fontFamily: MONO, display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}
-            onMouseEnter={e => { e.currentTarget.style.background = `${C.green}22`; }}
+          <button onClick={() => {
+              if (filteredRows.length === 0) return;
+              const teamPart   = (user.team || "MyTeam").replace(/\s/g, "");
+              const memberPart = userFilter.length === 0 ? "AllMembers"
+                : userFilter.length === 1 ? (allTeamMembers.find(m => m.id === userFilter[0])?.name || "Member").replace(/\s/g, "_")
+                : `${userFilter.length}Members`;
+              const label = (dateLabel || "All_Time").replace(/\s+/g, "_");
+              exportReportsToExcel(filteredRows, users, `WorkPulse_${teamPart}_${memberPart}_${label}.xlsx`);
+            }}
+            disabled={filteredRows.length === 0}
+            title={filteredRows.length === 0 ? "No reports to export for the current filter" : "Download the current filtered view as Excel"}
+            style={{ padding: "7px 14px", borderRadius: 8, border: `1px solid ${C.green}50`, background: `${C.green}12`, color: C.green, fontSize: 11, fontWeight: 700, cursor: filteredRows.length === 0 ? "not-allowed" : "pointer", opacity: filteredRows.length === 0 ? .5 : 1, fontFamily: MONO, display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}
+            onMouseEnter={e => { if (filteredRows.length) e.currentTarget.style.background = `${C.green}22`; }}
             onMouseLeave={e => { e.currentTarget.style.background = `${C.green}12`; }}>
             ⬇️ Download Report
           </button>
@@ -2319,7 +2480,7 @@ function TeamReportsPage({ user, reports, users }) {
         <div onClick={() => missingCount > 0 && setShowMissing(true)}
           style={{ cursor: missingCount > 0 ? "pointer" : "default" }}
           title={missingCount > 0 ? "Click to see who hasn't submitted" : undefined}>
-          <StatCard icon="⚠️" label="Missing Reports"    value={missingCount}                     sub={filter === "today" ? "Did not submit today" : `Did not submit  ${dateLabel}`} color={C.red}    />
+          <StatCard icon="⚠️" label="Missing Reports"    value={missingCount}                     sub={filter === "today" ? "Under 8h logged today" : `Under 8h on a weekday  ${dateLabel}`} color={C.red}    />
         </div>
         <StatCard icon="⏱️"  label="Hours Logged"       value={fmtMins(totalMins)} sub="Total by team"                    color={C.cyan}   />
       </div>
@@ -2335,7 +2496,10 @@ function TeamReportsPage({ user, reports, users }) {
             {memberBreakdown.map((emp, i) => {
               const col = AVC[i % AVC.length][0];
               return (
-                <div key={emp.id} style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, overflow: "hidden" }}>
+                <div key={emp.id}
+                  onMouseEnter={e => { e.currentTarget.style.transform = "translateY(-3px)"; e.currentTarget.style.boxShadow = `0 12px 26px -10px ${col}66`; e.currentTarget.style.borderColor = `${col}55`; }}
+                  onMouseLeave={e => { e.currentTarget.style.transform = "none"; e.currentTarget.style.boxShadow = "none"; e.currentTarget.style.borderColor = C.border; }}
+                  style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, overflow: "hidden", transition: "transform .25s cubic-bezier(.34,1.56,.64,1), box-shadow .25s ease, border-color .2s ease", cursor: "default" }}>
                   <div style={{ height: 3, background: col }} />
                   <div style={{ padding: "14px 16px" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 9, marginBottom: 12 }}>
@@ -2380,11 +2544,14 @@ function TeamReportsPage({ user, reports, users }) {
 
 /*  MISSING REPORTS MODAL (ADMIN)  */
 function MissingReportsModal({ missingEmps, reports, users, dateLabel, onClose }) {
-  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.72)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 20 };
+  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.72)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 20, animation: "wpFadeIn .2s ease", backdropFilter: "blur(2px)" };
+  /* "Hours mode": caller passed per-employee shortDays (the 8h-per-weekday rule).
+     Without it (e.g. admin view), fall back to the original "not submitted" display. */
+  const isHoursMode = missingEmps.some(e => Array.isArray(e.shortDays));
 
   return (
     <div style={ovl} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, width: "100%", maxWidth: 560, overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,.55)", maxHeight: "88vh", display: "flex", flexDirection: "column" }}>
+      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, width: "100%", maxWidth: 560, overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,.55)", maxHeight: "88vh", display: "flex", flexDirection: "column", animation: "wpPop .32s cubic-bezier(.34,1.56,.64,1)" }}>
 
         {/* Header */}
         <div style={{ background: "linear-gradient(135deg,#EF4444 0%,#DC2626 60%,#B91C1C 100%)", padding: "18px 20px 16px", flexShrink: 0 }}>
@@ -2397,7 +2564,7 @@ function MissingReportsModal({ missingEmps, reports, users, dateLabel, onClose }
           </div>
           <div style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, background: "rgba(0,0,0,.2)", borderRadius: 7, padding: "5px 12px" }}>
             <span style={{ fontSize: 20, fontWeight: 800, color: "#fff", fontFamily: SYNE }}>{missingEmps.length}</span>
-            <span style={{ fontSize: 10, color: "rgba(255,255,255,.8)", fontFamily: MONO }}>employee{missingEmps.length !== 1 ? "s" : ""} without submission</span>
+            <span style={{ fontSize: 10, color: "rgba(255,255,255,.8)", fontFamily: MONO }}>employee{missingEmps.length !== 1 ? "s" : ""} {isHoursMode ? "under 8h logged" : "without submission"}</span>
           </div>
         </div>
 
@@ -2405,13 +2572,17 @@ function MissingReportsModal({ missingEmps, reports, users, dateLabel, onClose }
         <div style={{ overflowY: "auto", flex: 1, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
           {missingEmps.length === 0 ? (
             <div style={{ textAlign: "center", padding: "40px 20px", color: C.muted, fontSize: 12, fontFamily: MONO }}>
-              ✅ All employees have submitted for this period.
+              {isHoursMode ? "✅ Everyone logged 8h on every weekday this period." : "✅ All employees have submitted for this period."}
             </div>
           ) : missingEmps.map((emp, i) => {
             const lead     = users.find(u => u.id === emp.leadId);
             const lastRep  = reports.filter(r => r.userId === emp.id).sort((a, b) => b.date.localeCompare(a.date))[0];
             const lastDate = lastRep ? fmtDate(lastRep.date) : null;
             const col      = AVC[i % AVC.length][0];
+            /* In hours-mode, list the specific weekdays that are under 8h (cap the display) */
+            const shortDays = Array.isArray(emp.shortDays) ? emp.shortDays : null;
+            const shownDays = shortDays ? shortDays.slice(0, 6).map(d => fmtDate(d)) : [];
+            const extraDays = shortDays ? shortDays.length - shownDays.length : 0;
             return (
               <div key={emp.id} style={{ background: "#F5F1EC", border: `1px solid ${C.border}`, borderRadius: 10, padding: "12px 14px", display: "flex", alignItems: "center", gap: 12 }}>
                 <div style={{ width: 38, height: 38, borderRadius: 10, background: `${col}20`, border: `1px solid ${col}40`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: col, flexShrink: 0 }}>
@@ -2422,11 +2593,18 @@ function MissingReportsModal({ missingEmps, reports, users, dateLabel, onClose }
                   <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, marginTop: 2 }}>
                     {emp.team || "—"}{lead ? ` · Lead: ${lead.name}` : ""}
                   </div>
+                  {shortDays && (
+                    <div style={{ fontSize: 9, color: C.red, fontFamily: MONO, marginTop: 4, lineHeight: 1.5, whiteSpace: "normal" }}>
+                      Short: {shownDays.join(", ")}{extraDays > 0 ? ` +${extraDays} more` : ""}
+                    </div>
+                  )}
                 </div>
                 <div style={{ textAlign: "right", flexShrink: 0 }}>
-                  <div style={{ fontSize: 9, fontWeight: 700, color: C.red, fontFamily: MONO, letterSpacing: ".06em" }}>NOT SUBMITTED</div>
+                  <div style={{ fontSize: 9, fontWeight: 700, color: C.red, fontFamily: MONO, letterSpacing: ".06em" }}>{isHoursMode ? "UNDER 8H" : "NOT SUBMITTED"}</div>
                   <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, marginTop: 2 }}>
-                    {lastDate ? `Last: ${lastDate}` : "Never submitted"}
+                    {shortDays
+                      ? `${shortDays.length} day${shortDays.length !== 1 ? "s" : ""} short`
+                      : (lastDate ? `Last: ${lastDate}` : "Never submitted")}
                   </div>
                 </div>
               </div>
@@ -2456,7 +2634,6 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
   const [locFilter,  setLocFilter]   = useState([]);
   const [taskFilter, setTaskFilter]  = useState([]);
   const [q, setQ] = useState("");
-  const [showExport, setShowExport] = useState(false);
   const [viewReport, setViewReport] = useState(null);
   const [showMissing, setShowMissing] = useState(false);
   const [leadTrackerDate, setLeadTrackerDate] = useState(DEMO_TODAY);
@@ -2498,19 +2675,54 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
   /* Count only employees in filteredRows  leads are excluded from this stat */
   const empReporterIds  = new Set(filteredRows.filter(r => allEmps.some(e => e.id === r.userId)).map(r => r.userId));
   const uniqueReporters = empReporterIds.size;
-  /* "Missing" must be based on the date-scoped pool only  NOT filteredRows.
-     filteredRows has location/task/search filters on top of date. An employee
-     who submitted with location "Asia" would appear as "missing" if the location
-     filter was set to "UK", which is wrong. Use filteredByDate (date + team scope
-     only) so missing = "no report at all in this period", not "no matching report". */
-  const dateReporterIds = new Set(filteredByDate.map(r => r.userId));
-  const missingEmps     = allEmps.filter(e => !dateReporterIds.has(e.id));
+  /* "Missing" uses the 8-hour-per-weekday rule (same as the Lead portal):
+     an employee is flagged if ANY weekday in the selected period has under
+     480 min logged. Based on the date-scoped pool only (filteredByDate)  NOT
+     filteredRows, so location/task/search filters don't make a real submission
+     look "missing". Inactive employees are never counted. */
+  const adminPeriodWeekdays = (() => {
+    let range = getPeriodRange(filter, customFrom, customTo);
+    if (!range) {
+      /* "All Time" / open-ended custom: start from the earliest report in scope. */
+      const dates = poolByUser.map(r => r.date).filter(Boolean).sort();
+      range = { from: dates[0] || DEMO_TODAY, to: DEMO_TODAY };
+    }
+    return weekdaysInRange(range);
+  })();
+  /* userId -> { date -> total minutes that day } within the period */
+  const adminMinsByUserDay = (() => {
+    const m = {};
+    filteredByDate.forEach(r => {
+      if (!m[r.userId]) m[r.userId] = {};
+      m[r.userId][r.date] = (m[r.userId][r.date] || 0) + (parseInt(r.minutes) || 0);
+    });
+    return m;
+  })();
+  /* Missing pool = BOTH leads and employees, scoped to the current lead/team and
+     member filters. A lead is matched by their own id; an employee by their leadId. */
+  const missingPool = (() => {
+    let pool = leadFilter.length === 0
+      ? users.filter(u => u.role === "employee" || u.role === "lead")
+      : users.filter(u =>
+          (u.role === "employee" && leadFilter.includes(u.leadId)) ||
+          (u.role === "lead"     && leadFilter.includes(u.id)));
+    if (userFilter.length > 0) pool = pool.filter(u => userFilter.includes(u.id));
+    return pool;
+  })();
+  const missingEmps = missingPool
+    .filter(e => e.status !== "inactive")
+    .map(e => {
+      const days = adminMinsByUserDay[e.id] || {};
+      const shortDays = adminPeriodWeekdays.filter(day => (days[day] || 0) < REQUIRED_DAILY_MINS);
+      return { ...e, shortDays };
+    })
+    .filter(e => e.shortDays.length > 0);
   const missingCount    = missingEmps.length;
 
   /*  Leads report tracker (separate date, independent of filters)  */
   const allLeads         = users.filter(u => u.role === "lead");
   const leadTrackerReps  = reports.filter(r => r.date === leadTrackerDate && allLeads.some(l => l.id === r.userId));
-  const leadSubmittedIds = new Set(leadTrackerReps.map(r => r.userId));
+  const leadSubmittedIds = fullDayUserIds(leadTrackerReps); // "done" = logged a full 8h that day
   const leadTrackerLabel = leadTrackerDate === DEMO_TODAY ? "Today" : leadTrackerDate;
 
   const dateLabel       = filter === "today" ? "Today" : filter === "current_week" ? "Current Week" : filter === "past_week" ? "Past Week" : filter === "month" ? "This Month" : filter === "custom" && customFrom ? (customTo ? `${customFrom}  ${customTo}` : `From ${customFrom}`) : "All Time";
@@ -2544,7 +2756,6 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
 
   return (
     <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
-      {showExport  && <ReportExportModal  role="admin" user={{ id:"admin1", name:"Super Admin", team:"All Teams" }} reports={filteredRows} users={users} onClose={() => setShowExport(false)} />}
       {viewReport  && <ReportDetailModal  report={viewReport}  users={users} onClose={() => setViewReport(null)} />}
       {showMissing && <MissingReportsModal missingEmps={missingEmps} reports={reports} users={users} dateLabel={dateLabel} onClose={() => setShowMissing(false)} />}
 
@@ -2610,9 +2821,21 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
             onChange={setTaskFilter}
             colorActive={C.purple}
           />
-          <button onClick={() => setShowExport(true)}
-            style={{ padding: "7px 14px", borderRadius: 8, border: `1px solid ${C.green}50`, background: `${C.green}12`, color: C.green, fontSize: 11, fontWeight: 700, cursor: "pointer", fontFamily: MONO, display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}
-            onMouseEnter={e => { e.currentTarget.style.background = `${C.green}22`; }}
+          <button onClick={() => {
+              if (filteredRows.length === 0) return;
+              const teamPart   = leadFilter.length === 0 ? "AllTeams"
+                : leadFilter.length === 1 ? (users.find(u => u.id === leadFilter[0])?.team || "Team").replace(/\s/g, "")
+                : `${leadFilter.length}Teams`;
+              const memberPart = userFilter.length === 0 ? "AllMembers"
+                : userFilter.length === 1 ? (users.find(u => u.id === userFilter[0])?.name || "Member").replace(/\s/g, "_")
+                : `${userFilter.length}Members`;
+              const label = (dateLabel || "All_Time").replace(/\s+/g, "_");
+              exportReportsToExcel(filteredRows, users, `WorkPulse_${teamPart}_${memberPart}_${label}.xlsx`);
+            }}
+            disabled={filteredRows.length === 0}
+            title={filteredRows.length === 0 ? "No reports to export for the current filter" : "Download the current filtered view as Excel"}
+            style={{ padding: "7px 14px", borderRadius: 8, border: `1px solid ${C.green}50`, background: `${C.green}12`, color: C.green, fontSize: 11, fontWeight: 700, cursor: filteredRows.length === 0 ? "not-allowed" : "pointer", opacity: filteredRows.length === 0 ? .5 : 1, fontFamily: MONO, display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}
+            onMouseEnter={e => { if (filteredRows.length) e.currentTarget.style.background = `${C.green}22`; }}
             onMouseLeave={e => { e.currentTarget.style.background = `${C.green}12`; }}>
             ⬇️ Download Report
           </button>
@@ -2629,8 +2852,8 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
         <StatCard icon="✅" label="Active Reporters" value={uniqueReporters}                 sub={`of ${allEmps.length} employees`} color={C.green} />
         <div onClick={() => missingCount > 0 && setShowMissing(true)}
           style={{ cursor: missingCount > 0 ? "pointer" : "default" }}
-          title={missingCount > 0 ? "Click to see who hasn't submitted" : undefined}>
-          <StatCard icon="⚠️" label="Missing Reports" value={missingCount} sub="Employees without entry" color={C.red} />
+          title={missingCount > 0 ? "Click to see who is under 8h" : undefined}>
+          <StatCard icon="⚠️" label="Missing Reports" value={missingCount} sub={filter === "today" ? "Under 8h logged today" : `Under 8h on a weekday  ${dateLabel}`} color={C.red} />
         </div>
         <StatCard icon="⏱️"  label="Total Hours"     value={fmtMins(totalMins)} sub="Org-wide logged"                color={C.cyan} />
       </div>
@@ -2639,7 +2862,10 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
         <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A", marginBottom: 12 }}>👥 Team-wise Breakdown  {dateLabel}</div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14 }}>
           {leadBreakdown.map(l => (
-            <div key={l.id} style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, overflow: "hidden" }}>
+            <div key={l.id}
+              onMouseEnter={e => { e.currentTarget.style.transform = "translateY(-3px)"; e.currentTarget.style.boxShadow = `0 12px 26px -10px ${l.color}66`; e.currentTarget.style.borderColor = `${l.color}55`; }}
+              onMouseLeave={e => { e.currentTarget.style.transform = "none"; e.currentTarget.style.boxShadow = "none"; e.currentTarget.style.borderColor = C.border; }}
+              style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, overflow: "hidden", transition: "transform .25s cubic-bezier(.34,1.56,.64,1), box-shadow .25s ease, border-color .2s ease", cursor: "default" }}>
               <div style={{ height: 3, background: l.color }} />
               <div style={{ padding: "14px 16px" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 9, marginBottom: 12 }}>
@@ -2866,8 +3092,31 @@ function AnalyticsPage({ role, user, reports, users }) {
     const teamEmpIds = new Set(users.filter(u => u.role === "employee" && u.team === team).map(u => u.id));
     return { name: team, value: myReports.filter(r => teamEmpIds.has(r.userId)).length };
   }) : null;
-  const TASK_COLORS = [C.accent, C.green, C.amber, C.pink, C.cyan];
-  const LOC_COLORS  = ["#3B82F6", "#EF4444", "#F59E0B", "#10B981", "#8B5CF6", "#EC4899"];
+  /* One fixed colour per task type (6 types  6 distinct hues) so no two slices
+     share a colour. "Time Off" gets the same neutral slate as "Leave". */
+  const TASK_COLOR_MAP = {
+    "New Development": "#3B82F6", // blue
+    "Support":         "#10B981", // green
+    "Maintenance":     "#F59E0B", // amber
+    "Research":        "#8B5CF6", // violet
+    "Meeting":         "#EC4899", // pink
+    "Time Off":        "#94A3B8", // slate (neutral)
+  };
+  const TASK_FALLBACK = ["#3B82F6", "#10B981", "#F59E0B", "#8B5CF6", "#EC4899", "#94A3B8"];
+  /* One fixed, visually-distinct colour per location (8 locations  8 hues spread
+     around the wheel) so no two slices ever share a colour. "Leave" gets a neutral
+     slate to read clearly as "not a work location". */
+  const LOC_COLOR_MAP = {
+    "Asia":    "#3B82F6", // blue
+    "US":      "#EF4444", // red
+    "UK-IW":   "#F59E0B", // amber
+    "UK-TJC":  "#14B8A6", // teal
+    "Germany": "#8B5CF6", // violet
+    "MFS":     "#EC4899", // pink
+    "Global":  "#84CC16", // lime
+    "Leave":   "#94A3B8", // slate (neutral)
+  };
+  const LOC_FALLBACK = ["#3B82F6", "#EF4444", "#F59E0B", "#14B8A6", "#8B5CF6", "#EC4899", "#84CC16", "#94A3B8"];
 
   return (
     <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
@@ -2922,7 +3171,7 @@ function AnalyticsPage({ role, user, reports, users }) {
           <ResponsiveContainer width="100%" height={260}>
             <PieChart>
               <Pie data={taskData} cx="50%" cy="42%" innerRadius={55} outerRadius={85} dataKey="value">
-                {taskData.map((_, i) => <Cell key={i} fill={TASK_COLORS[i % TASK_COLORS.length]} />)}
+                {taskData.map((d, i) => <Cell key={i} fill={TASK_COLOR_MAP[d.name] || TASK_FALLBACK[i % TASK_FALLBACK.length]} />)}
               </Pie>
               <Tooltip content={<ChartTooltip />} />
               <Legend iconType="circle" iconSize={8} verticalAlign="bottom" align="center" wrapperStyle={{ paddingTop: 16, fontSize: 11, lineHeight: "22px" }} formatter={v => <span style={{ color: C.dim, fontSize: 11 }}>{v}</span>} />
@@ -2935,7 +3184,7 @@ function AnalyticsPage({ role, user, reports, users }) {
           <ResponsiveContainer width="100%" height={260}>
             <PieChart>
               <Pie data={locData} cx="50%" cy="42%" innerRadius={55} outerRadius={85} dataKey="value">
-                {locData.map((_, i) => <Cell key={i} fill={LOC_COLORS[i % LOC_COLORS.length]} />)}
+                {locData.map((d, i) => <Cell key={i} fill={LOC_COLOR_MAP[d.name] || LOC_FALLBACK[i % LOC_FALLBACK.length]} />)}
               </Pie>
               <Tooltip content={<ChartTooltip />} />
               <Legend iconType="circle" iconSize={8} verticalAlign="bottom" align="center" wrapperStyle={{ paddingTop: 16, fontSize: 11, lineHeight: "22px" }} formatter={v => <span style={{ color: C.dim, fontSize: 11 }}>{v}</span>} />
@@ -3638,7 +3887,7 @@ function EmployeeProfileModal({ emp, users, setUsers, role, setPage, onClose }) 
   const leadUser = users.find(u => u.id === emp.leadId || u.id === emp.lead) || {};
   const leadName = leadUser.name || "";
 
-  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 };
+  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.78)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16, animation: "wpFadeIn .2s ease", backdropFilter: "blur(2px)" };
 
   if (showPromote) {
     return (
@@ -3655,7 +3904,7 @@ function EmployeeProfileModal({ emp, users, setUsers, role, setPage, onClose }) 
 
   return (
     <div style={ovl} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, width: "100%", maxWidth: 440, overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,.6)" }}>
+      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, width: "100%", maxWidth: 440, overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,.6)", animation: "wpPop .32s cubic-bezier(.34,1.56,.64,1)" }}>
         {/* Header gradient bar */}
         <div style={{ height: 90, background: "linear-gradient(135deg,#3B82F6 0%,#6366F1 60%,#EC4899 100%)", position: "relative" }}>
           <button onClick={onClose} style={{ position: "absolute", top: 12, right: 12, background: "rgba(0,0,0,.35)", border: "none", color: "#fff", borderRadius: 7, width: 28, height: 28, fontSize: 15, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>×</button>
@@ -3709,7 +3958,7 @@ function PromoteLeadModal({ emp, users, setUsers, setPage, onClose, onBack }) {
   const [err,  setErr]    = useState("");
 
   const allLeads = users.filter(u => u.role === "lead");
-  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.82)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: 16 };
+  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.82)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1100, padding: 16, animation: "wpFadeIn .2s ease", backdropFilter: "blur(2px)" };
   const inp = { width: "100%", padding: "9px 12px", borderRadius: 8, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 12, outline: "none", boxSizing: "border-box" };
 
   const handlePromote = () => {
@@ -3937,8 +4186,8 @@ function EditUserModal({ editedUser, users, setUsers, isAdmin, currentUser, onCl
   const isActive = form.status === "active";
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16 }} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 14, width: "100%", maxWidth: 480, maxHeight: "92vh", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.45)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 16, animation: "wpFadeIn .2s ease", backdropFilter: "blur(2px)" }} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 14, width: "100%", maxWidth: 480, maxHeight: "92vh", display: "flex", flexDirection: "column", overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,.5)", animation: "wpPop .32s cubic-bezier(.34,1.56,.64,1)" }}>
 
         {/* Header */}
         <div style={{ padding: "14px 20px", borderBottom: `1px solid ${C.border}`, background: "linear-gradient(135deg,rgba(59,130,246,.08),rgba(99,102,241,.05))", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0 }}>
@@ -4767,9 +5016,12 @@ function Sidebar({ role, page, setPage, collapsed, setCollapsed, user, onLogout 
   return (
     <aside style={{ width: collapsed ? 64 : 228, height: "100vh", position: "sticky", top: 0, background: C.sidebar, borderRight: "none", display: "flex", flexDirection: "column", transition: "width .22s ease", flexShrink: 0, zIndex: 20, backdropFilter: "blur(0px)" }}>
       <div style={{ padding: collapsed ? "16px 12px" : "16px", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", gap: 8, overflow: "hidden" }}>
-        <div style={{ width: 32, height: 32, borderRadius: 8, background: GRAD_ACC, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontSize: 14 }}>⏱️</div>
+        <div
+          onMouseEnter={e => { e.currentTarget.style.transform = "scale(1.12) rotate(-8deg)"; e.currentTarget.style.boxShadow = `0 6px 16px -4px ${C.accent}aa`; }}
+          onMouseLeave={e => { e.currentTarget.style.transform = "none"; e.currentTarget.style.boxShadow = `0 3px 10px -3px ${C.accent}66`; }}
+          style={{ width: 32, height: 32, borderRadius: 8, background: GRAD_ACC, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontSize: 14, cursor: "pointer", transition: "transform .3s cubic-bezier(.34,1.56,.64,1), box-shadow .3s ease", boxShadow: `0 3px 10px -3px ${C.accent}66` }}>⏱️</div>
         {!collapsed && <div style={{ overflow: "hidden" }}>
-          <div style={{ fontFamily: SYNE, fontSize: 14, fontWeight: 700, color: "#0A0A0A", whiteSpace: "nowrap" }}>Timezen</div>
+          <div style={{ fontFamily: SYNE, fontSize: 15, fontWeight: 800, whiteSpace: "nowrap", background: GRAD_ACC, WebkitBackgroundClip: "text", backgroundClip: "text", WebkitTextFillColor: "transparent", letterSpacing: ".3px" }}>Timezen</div>
           <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, whiteSpace: "nowrap" }}>Monitoring Portal</div>
         </div>}
         <button
@@ -4794,7 +5046,9 @@ function Sidebar({ role, page, setPage, collapsed, setCollapsed, user, onLogout 
           const active = page === item.k;
           return (
             <button key={item.k} onClick={() => setPage(item.k)} title={collapsed ? item.label : ""}
-              style={{ width: "100%", display: "flex", alignItems: "center", gap: 8, padding: collapsed ? "9px 12px" : "9px 10px", borderRadius: 7, border: `1px solid ${active ? C.accent + "30" : "transparent"}`, background: active ? "rgba(59,130,246,.14)" : "transparent", color: active ? C.accent : C.muted, fontSize: 12, fontWeight: active ? 600 : 400, textAlign: "left", cursor: "pointer", transition: "all .13s", borderLeft: `2px solid ${active ? C.accent : "transparent"}` }}>
+              onMouseEnter={e => { if (!active) { e.currentTarget.style.background = "rgba(59,130,246,.08)"; e.currentTarget.style.color = C.dim; e.currentTarget.style.transform = "translateX(3px)"; } }}
+              onMouseLeave={e => { if (!active) { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = C.muted; e.currentTarget.style.transform = "none"; } }}
+              style={{ width: "100%", display: "flex", alignItems: "center", gap: 8, padding: collapsed ? "9px 12px" : "9px 10px", borderRadius: 7, border: `1px solid ${active ? C.accent + "30" : "transparent"}`, background: active ? "rgba(59,130,246,.14)" : "transparent", color: active ? C.accent : C.muted, fontSize: 12, fontWeight: active ? 600 : 400, textAlign: "left", cursor: "pointer", transition: "all .15s ease", borderLeft: `2px solid ${active ? C.accent : "transparent"}` }}>
               <span style={{ width: 18, textAlign: "center", flexShrink: 0 }}>{item.icon}</span>
               {!collapsed && <span style={{ whiteSpace: "nowrap", flex: 1 }}>{item.label}</span>}
               {!collapsed && active && <span style={{ width: 5, height: 5, borderRadius: "50%", background: C.accent }} />}
@@ -4816,8 +5070,24 @@ function Sidebar({ role, page, setPage, collapsed, setCollapsed, user, onLogout 
 /*  TOPBAR  */
 function Topbar({ title, subtitle, user, role, notifications, onMarkRead, onMarkAllRead }) {
   const [open, setOpen] = useState(false);
+  const [ringing, setRinging] = useState(false);
   const unread = notifications.filter(n => !n.read).length;
   const rg = role === "admin" ? GRAD_ADMIN : role === "lead" ? GRAD_LEAD : GRAD_EMP;
+
+  /* Ring automatically on mount if there are unread notifications. */
+  useEffect(() => {
+    if (unread > 0) {
+      const t1 = setTimeout(() => setRinging(true),  600);
+      const t2 = setTimeout(() => setRinging(false), 1500);
+      return () => { clearTimeout(t1); clearTimeout(t2); };
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleBellClick = () => {
+    setOpen(o => !o);
+    setRinging(true);
+    setTimeout(() => setRinging(false), 900);
+  };
   return (
     <header style={{ height: 56, background: C.sidebar, borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", padding: "0 20px", gap: 12, position: "sticky", top: 0, zIndex: 9, flexShrink: 0 }}>
       <div style={{ flex: 1, minWidth: 0 }}>
@@ -4826,7 +5096,11 @@ function Topbar({ title, subtitle, user, role, notifications, onMarkRead, onMark
       </div>
       {role !== "employee" && (
       <div style={{ position: "relative" }}>
-        <button onClick={() => setOpen(!open)} style={{ background: "#FFFFFF", border: `1px solid ${C.border}`, borderRadius: 7, padding: "6px 10px", color: C.dim, fontSize: 14, position: "relative", cursor: "pointer" }}>🔔
+        <button onClick={handleBellClick}
+          onMouseEnter={e => { e.currentTarget.style.borderColor = C.accent; e.currentTarget.style.background = "rgba(59,130,246,.07)"; e.currentTarget.style.transform = "scale(1.07)"; }}
+          onMouseLeave={e => { e.currentTarget.style.borderColor = C.border; e.currentTarget.style.background = "#FFFFFF"; e.currentTarget.style.transform = "none"; }}
+          style={{ background: "#FFFFFF", border: `1px solid ${C.border}`, borderRadius: 7, padding: "6px 10px", color: C.dim, fontSize: 14, position: "relative", cursor: "pointer", transition: "all .15s ease" }}>
+          <span style={{ display: "inline-block", animation: ringing ? "wpBellRing .9s ease" : "none" }}>🔔</span>
           {unread > 0 && <span style={{ position: "absolute", top: 2, right: 2, width: 8, height: 8, borderRadius: "50%", background: C.red, border: `2px solid ${C.sidebar}` }} />}
         </button>
         {open && (
@@ -4841,7 +5115,9 @@ function Topbar({ title, subtitle, user, role, notifications, onMarkRead, onMark
               {notifications.length === 0 && <div style={{ padding: "24px", textAlign: "center", color: C.muted, fontSize: 12 }}>✅ All caught up!</div>}
               {notifications.map(n => (
                 <div key={n.id} onClick={() => { onMarkRead(n.id); setOpen(false); }}
-                  style={{ padding: "9px 14px", borderBottom: `1px solid ${C.border}`, background: n.read ? "transparent" : "rgba(59,130,246,.04)", display: "flex", gap: 9, alignItems: "flex-start", cursor: "pointer" }}>
+                  onMouseEnter={e => { e.currentTarget.style.background = "rgba(59,130,246,.1)"; e.currentTarget.style.paddingLeft = "17px"; }}
+                  onMouseLeave={e => { e.currentTarget.style.background = n.read ? "transparent" : "rgba(59,130,246,.04)"; e.currentTarget.style.paddingLeft = "14px"; }}
+                  style={{ padding: "9px 14px", borderBottom: `1px solid ${C.border}`, background: n.read ? "transparent" : "rgba(59,130,246,.04)", display: "flex", gap: 9, alignItems: "flex-start", cursor: "pointer", transition: "background .15s ease, padding-left .15s ease" }}>
                   <span style={{ fontSize: 14, flexShrink: 0 }}>{n.icon}</span>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 11, color: "#0A0A0A", lineHeight: 1.4 }}>{n.text}</div>
@@ -4855,8 +5131,11 @@ function Topbar({ title, subtitle, user, role, notifications, onMarkRead, onMark
         )}
       </div>
       )}
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-        <div style={{ width: 32, height: 32, borderRadius: 8, background: rg, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 700, color: "#fff" }}>{user.avatar}</div>
+      <div
+        onMouseEnter={e => { e.currentTarget.style.background = "rgba(59,130,246,.06)"; e.currentTarget.style.borderRadius = "10px"; e.currentTarget.querySelector(".tp-av").style.transform = "scale(1.08)"; e.currentTarget.querySelector(".tp-av").style.boxShadow = "0 0 0 3px rgba(59,130,246,.2)"; }}
+        onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.querySelector(".tp-av").style.transform = "none"; e.currentTarget.querySelector(".tp-av").style.boxShadow = "none"; }}
+        style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, padding: "4px 8px", borderRadius: 10, transition: "background .2s ease", cursor: "default" }}>
+        <div className="tp-av" style={{ width: 32, height: 32, borderRadius: 8, background: rg, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 700, color: "#fff", transition: "transform .2s cubic-bezier(.34,1.56,.64,1), box-shadow .2s ease" }}>{user.avatar}</div>
         <div>
           <div style={{ fontSize: 11, fontWeight: 600, color: "#0A0A0A" }}>{user.name}</div>
           <div style={{ fontSize: 9, color: C.accent, fontFamily: MONO, textTransform: "capitalize" }}>{role}</div>
@@ -4936,15 +5215,15 @@ function LoginPage({ onLogin, users }) {
               </div>
             </div>
           </div>
-          <div style={{ fontFamily: SYNE, fontSize: 26, fontWeight: 800, color: "#0A0A0A", marginBottom: 6 }}>Welcome back</div>
-          <div style={{ fontSize: 13, color: C.muted, marginBottom: 28 }}>Sign in to your dashboard</div>
+          <div style={{ fontFamily: SYNE, fontSize: 26, fontWeight: 800, color: "#0A0A0A", marginBottom: 6, animation: "wpFadeInUp .5s ease .1s backwards" }}>Welcome back</div>
+          <div style={{ fontSize: 13, color: C.muted, marginBottom: 28, animation: "wpFadeInUp .5s ease .2s backwards" }}>Sign in to your dashboard</div>
 
-          <div style={{ marginBottom: 12 }}>
-            <div style={{ fontSize: 9, fontWeight: 600, color: C.dim, marginBottom: 5, fontFamily: MONO, letterSpacing: ".05em" }}>EMAIL</div>
+          <div style={{ marginBottom: 12, animation: "wpFadeInUp .5s ease .3s backwards" }}>
+            <div style={{ fontSize: 9, fontWeight: 600, color: form.email ? C.accent : C.dim, marginBottom: 5, fontFamily: MONO, letterSpacing: ".05em", transition: "color .2s" }}>EMAIL</div>
             <input type="email" placeholder="Enter your email" value={form.email} onChange={e => setForm(p => ({ ...p, email: e.target.value }))} style={inp} onKeyDown={e => e.key === "Enter" && login()} />
           </div>
-          <div style={{ marginBottom: 12 }}>
-            <div style={{ fontSize: 9, fontWeight: 600, color: C.dim, marginBottom: 5, fontFamily: MONO, letterSpacing: ".05em" }}>PASSWORD</div>
+          <div style={{ marginBottom: 12, animation: "wpFadeInUp .5s ease .4s backwards" }}>
+            <div style={{ fontSize: 9, fontWeight: 600, color: form.password ? C.accent : C.dim, marginBottom: 5, fontFamily: MONO, letterSpacing: ".05em", transition: "color .2s" }}>PASSWORD</div>
             <div style={{ position: "relative" }}>
               <input type={showPw ? "text" : "password"} placeholder="" value={form.password} onChange={e => setForm(p => ({ ...p, password: e.target.value }))} style={{ ...inp, paddingRight: 36 }} onKeyDown={e => e.key === "Enter" && login()} />
               <button onClick={() => setShowPw(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showPw ? <EyeOffIcon /> : <EyeIcon />}</button>
@@ -4958,8 +5237,10 @@ function LoginPage({ onLogin, users }) {
             style={{ marginBottom: 12, marginTop: 4 }}
           ></div>
           <button onClick={login} disabled={loading}
-            style={{ width: "100%", padding: "12px", borderRadius: 9, border: "none", background: loading ? C.border : GRAD_ACC, color: "#fff", fontSize: 14, fontWeight: 700, fontFamily: SYNE, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 4 }}>
-            {loading ? "Signing in..." : "🔐 Sign In"}
+            onMouseEnter={e => { if (!loading) { e.currentTarget.style.transform = "translateY(-2px)"; e.currentTarget.style.boxShadow = `0 14px 28px -8px ${C.accent}88`; } }}
+            onMouseLeave={e => { e.currentTarget.style.transform = "none"; e.currentTarget.style.boxShadow = "none"; }}
+            style={{ width: "100%", padding: "12px", borderRadius: 9, border: "none", background: loading ? C.border : GRAD_ACC, color: "#fff", fontSize: 14, fontWeight: 700, fontFamily: SYNE, cursor: loading ? "not-allowed" : "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 4, transition: "transform .2s cubic-bezier(.34,1.56,.64,1), box-shadow .2s ease", animation: "wpFadeInUp .5s ease .5s backwards" }}>
+            {loading ? <span style={{ display: "flex", alignItems: "center", gap: 8 }}><span style={{ display: "inline-block", width: 14, height: 14, border: "2px solid rgba(255,255,255,.3)", borderTopColor: "#fff", borderRadius: "50%", animation: "wpSpin .7s linear infinite" }} />Signing in...</span> : "🔐 Sign In"}
           </button>
 
           <div style={{ marginTop: 20, background: "rgba(99,102,241,.06)", border: `1px solid ${C.accent2}25`, borderRadius: 9, padding: "10px 14px" }}>
@@ -5088,7 +5369,10 @@ export default function App() {
 
   const addReport = useCallback(async data => {
     const report = {
-      id: `r${Date.now()}`,
+      /* Unique per call — Date.now() alone collides when multiple locations are
+         submitted in the same millisecond, producing duplicate React keys and
+         cross-contaminated dbIds. The random suffix keeps each report distinct. */
+      id: `r${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       date: DEMO_TODAY,
       submittedAt: new Date().toISOString(),
       ...data,
@@ -5245,7 +5529,7 @@ export default function App() {
         </main>
       </div>
       {toast && (
-        <div style={{ position: "fixed", bottom: 20, right: 20, padding: "10px 16px", borderRadius: 8, border: "1px solid", fontSize: 11, fontWeight: 600, zIndex: 999, fontFamily: MONO, color: "#0A0A0A", background: toast.type === "error" ? "#4C1D1D" : "#14532D", borderColor: toast.type === "error" ? C.red : C.green, boxShadow: "0 8px 24px rgba(0,0,0,.5)" }}>
+        <div style={{ position: "fixed", bottom: 20, right: 20, padding: "11px 18px", borderRadius: 10, border: "1px solid", fontSize: 11, fontWeight: 600, zIndex: 999, fontFamily: MONO, color: toast.type === "error" ? "#FEE2E2" : "#DCFCE7", background: toast.type === "error" ? "#4C1D1D" : "#14532D", borderColor: toast.type === "error" ? C.red : C.green, boxShadow: `0 10px 30px -6px ${toast.type === "error" ? C.red : C.green}66, 0 8px 24px rgba(0,0,0,.4)`, animation: "wpFadeInUp .4s cubic-bezier(.34,1.56,.64,1)" }}>
           {toast.type === "error" ? "⚠️" : "✅"} {toast.msg}
         </div>
       )}
