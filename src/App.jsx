@@ -2447,6 +2447,7 @@ function TeamReportsPage({ user, reports, users }) {
   const [q, setQ]                   = useState("");
   const [viewReport, setViewReport] = useState(null);
   const [showMissing, setShowMissing] = useState(false);
+  const [showHoursBreakdown, setShowHoursBreakdown] = useState(false);
 
   /* Normalise for comparison */
   const norm = v => (v ? String(v).trim().toLowerCase() : "");
@@ -2550,6 +2551,7 @@ function TeamReportsPage({ user, reports, users }) {
     <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
       {viewReport && <ReportDetailModal report={viewReport} users={users} onClose={() => setViewReport(null)} />}
       {showMissing && <MissingReportsModal missingEmps={missingEmps} reports={poolAll} users={users} dateLabel={getFilterDateStr(filter) || (filter === "today" ? DEMO_TODAY : dateLabel)} onClose={() => setShowMissing(false)} />}
+      {showHoursBreakdown && <HoursBreakdownModal members={memberBreakdown} dateLabel={dateLabel} totalMins={totalMins} periodWeekdays={periodWeekdays} minsByUserDay={minsByUserDay} onClose={() => setShowHoursBreakdown(false)} />}
 
       {/*  Filter Bar  */}
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: "14px 18px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
@@ -2616,7 +2618,11 @@ function TeamReportsPage({ user, reports, users }) {
           title={missingCount > 0 ? "Click to see who hasn't submitted" : undefined}>
           <StatCard icon="⚠️" label="Missing Reports"    value={missingCount}                     sub={filter === "today" ? "Under 8h logged today" : `Under 8h on a weekday  ${dateLabel}`} color={C.red}    />
         </div>
-        <StatCard icon="⏱️"  label="Hours Logged"       value={fmtMins(totalMins)} sub="Total by team"                    color={C.cyan}   />
+        <div onClick={() => totalMins > 0 && setShowHoursBreakdown(true)}
+          style={{ cursor: totalMins > 0 ? "pointer" : "default" }}
+          title={totalMins > 0 ? "Click to see breakdown by member" : undefined}>
+          <StatCard icon="⏱️" label="Hours Logged" value={fmtMins(totalMins)} sub="Total by team · click to expand" color={C.cyan} />
+        </div>
       </div>
 
       {/*  Report Status Tracker  */}
@@ -2676,82 +2682,264 @@ function TeamReportsPage({ user, reports, users }) {
 }
 
 
-/*  MISSING REPORTS MODAL (ADMIN)  */
-function MissingReportsModal({ missingEmps, reports, users, dateLabel, onClose }) {
-  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.72)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 20, animation: "wpFadeIn .2s ease", backdropFilter: "blur(2px)" };
-  /* "Hours mode": caller passed per-employee shortDays (the 8h-per-weekday rule).
-     Without it (e.g. admin view), fall back to the original "not submitted" display. */
-  const isHoursMode = missingEmps.some(e => Array.isArray(e.shortDays));
+/*  HOURS BREAKDOWN MODAL  */
+function HoursBreakdownModal({ members, dateLabel, totalMins, periodWeekdays, minsByUserDay, onClose }) {
+  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.72)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "48px 20px 24px", overflowY: "auto", animation: "wpFadeIn .2s ease", backdropFilter: "blur(2px)" };
+  const fmtM = m => { const h = Math.floor(m / 60), mn = m % 60; return h > 0 ? `${h}h${mn > 0 ? ` ${mn}m` : ""}` : `${mn}m`; };
+  const wdays = Array.isArray(periodWeekdays) ? periodWeekdays : [];
+  const byDay  = minsByUserDay  || {};
+
+  /* Enrich each member with compliance data */
+  const enriched = useMemo(() => members.map(emp => {
+    const dayMap    = byDay[emp.id] || {};
+    const shortDays = wdays.filter(d => (dayMap[d] || 0) < REQUIRED_DAILY_MINS);
+    const missingMins = shortDays.reduce((s, d) => s + Math.max(0, REQUIRED_DAILY_MINS - (dayMap[d] || 0)), 0);
+    return { ...emp, shortDays, missingMins, compliant: shortDays.length === 0 };
+  }).sort((a, b) => b.mins - a.mins), [members, byDay, wdays]);
+
+  const [filter, setFilter] = useState("all"); // "all" | "short" | "ok"
+  const visible = filter === "short" ? enriched.filter(e => !e.compliant) : filter === "ok" ? enriched.filter(e => e.compliant) : enriched;
+  const maxMins = enriched[0]?.mins || 1;
+  const shortCount = enriched.filter(e => !e.compliant).length;
 
   return (
     <div style={ovl} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, width: "100%", maxWidth: 560, overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,.55)", maxHeight: "88vh", display: "flex", flexDirection: "column", animation: "wpPop .32s cubic-bezier(.34,1.56,.64,1)" }}>
+      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, width: "100%", maxWidth: 580, overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,.55)", maxHeight: "80vh", display: "flex", flexDirection: "column", animation: "wpPop .32s cubic-bezier(.34,1.56,.64,1)" }}>
 
         {/* Header */}
-        <div style={{ background: "linear-gradient(135deg,#EF4444 0%,#DC2626 60%,#B91C1C 100%)", padding: "18px 20px 16px", flexShrink: 0 }}>
+        <div style={{ background: "linear-gradient(135deg,#0EA5E9 0%,#0284C7 60%,#0369A1 100%)", padding: "18px 20px 16px", flexShrink: 0 }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
             <div>
-              <div style={{ fontFamily: SYNE, fontSize: 16, fontWeight: 700, color: "#fff" }}>⚠️ Missing Reports</div>
-              <div style={{ fontSize: 10, color: "rgba(255,255,255,.75)", fontFamily: MONO, marginTop: 3 }}>Period: {dateLabel}</div>
+              <div style={{ fontFamily: SYNE, fontSize: 16, fontWeight: 700, color: "#fff" }}>⏱️ Hours Logged by Member</div>
+              <div style={{ fontSize: 10, color: "rgba(255,255,255,.75)", fontFamily: MONO, marginTop: 3 }}>Period: {dateLabel} · {wdays.length} working day{wdays.length !== 1 ? "s" : ""} · target 8h/day</div>
             </div>
             <button onClick={onClose} style={{ background: "rgba(0,0,0,.3)", border: "none", color: "#fff", borderRadius: 8, width: 30, height: 30, fontSize: 16, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>×</button>
           </div>
-          <div style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, background: "rgba(0,0,0,.2)", borderRadius: 7, padding: "5px 12px" }}>
-            <span style={{ fontSize: 20, fontWeight: 800, color: "#fff", fontFamily: SYNE }}>{missingEmps.length}</span>
-            <span style={{ fontSize: 10, color: "rgba(255,255,255,.8)", fontFamily: MONO }}>employee{missingEmps.length !== 1 ? "s" : ""} {isHoursMode ? "under 8h logged" : "without submission"}</span>
+          <div style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "rgba(0,0,0,.2)", borderRadius: 7, padding: "5px 12px" }}>
+              <span style={{ fontSize: 18, fontWeight: 800, color: "#fff", fontFamily: SYNE }}>{fmtM(totalMins)}</span>
+              <span style={{ fontSize: 10, color: "rgba(255,255,255,.8)", fontFamily: MONO }}>total logged</span>
+            </div>
+            {shortCount > 0 && (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 5, background: "rgba(239,68,68,.3)", borderRadius: 7, padding: "5px 12px" }}>
+                <span style={{ fontSize: 14, fontWeight: 800, color: "#fff", fontFamily: SYNE }}>{shortCount}</span>
+                <span style={{ fontSize: 10, color: "rgba(255,255,255,.85)", fontFamily: MONO }}>member{shortCount !== 1 ? "s" : ""} under 8h</span>
+              </div>
+            )}
+            {shortCount === 0 && wdays.length > 0 && (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 5, background: "rgba(16,185,129,.3)", borderRadius: 7, padding: "5px 12px" }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: "#fff", fontFamily: MONO }}>✓ All members on track</span>
+              </div>
+            )}
           </div>
         </div>
 
+        {/* Filter tabs */}
+        <div style={{ display: "flex", gap: 0, borderBottom: `1px solid ${C.border}`, flexShrink: 0 }}>
+          {[["all", `All (${enriched.length})`], ["short", `Under 8h (${shortCount})`], ["ok", `On track (${enriched.length - shortCount})`]].map(([k, lbl]) => (
+            <button key={k} onClick={() => setFilter(k)}
+              style={{ flex: 1, padding: "9px 8px", border: "none", borderBottom: filter === k ? `2px solid ${k === "short" ? C.red : k === "ok" ? C.green : C.accent}` : "2px solid transparent", background: "transparent", fontSize: 10, fontWeight: 700, color: filter === k ? (k === "short" ? C.red : k === "ok" ? C.green : C.accent) : C.muted, cursor: "pointer", fontFamily: MONO, transition: "color .15s, border-color .15s" }}>
+              {lbl}
+            </button>
+          ))}
+        </div>
+
         {/* Body */}
-        <div style={{ overflowY: "auto", flex: 1, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
-          {missingEmps.length === 0 ? (
-            <div style={{ textAlign: "center", padding: "40px 20px", color: C.muted, fontSize: 12, fontFamily: MONO }}>
-              {isHoursMode ? "✅ Everyone logged 8h on every weekday this period." : "✅ All employees have submitted for this period."}
-            </div>
-          ) : missingEmps.map((emp, i) => {
-            const lead     = users.find(u => u.id === emp.leadId);
-            const lastRep  = reports.filter(r => r.userId === emp.id).sort((a, b) => b.date.localeCompare(a.date))[0];
-            const lastDate = lastRep ? fmtDate(lastRep.date) : null;
-            const col      = AVC[i % AVC.length][0];
-            /* In hours-mode, list the specific weekdays that are under 8h (cap the display) */
-            const shortDays = Array.isArray(emp.shortDays) ? emp.shortDays : null;
-            const shownDays = shortDays ? shortDays.slice(0, 6).map(d => fmtDate(d)) : [];
-            const extraDays = shortDays ? shortDays.length - shownDays.length : 0;
-            return (
-              <div key={emp.id} style={{ background: "#F5F1EC", border: `1px solid ${C.border}`, borderRadius: 10, padding: "12px 14px", display: "flex", alignItems: "center", gap: 12 }}>
-                <div style={{ width: 38, height: 38, borderRadius: 10, background: `${col}20`, border: `1px solid ${col}40`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: col, flexShrink: 0 }}>
-                  {emp.avatar || getInitials(emp.name)}
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: "#0A0A0A", fontFamily: SYNE }}>{emp.name}</div>
-                  <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, marginTop: 2 }}>
-                    {emp.team || "—"}{lead ? ` · Lead: ${lead.name}` : ""}
-                  </div>
-                  {shortDays && (
-                    <div style={{ fontSize: 9, color: C.red, fontFamily: MONO, marginTop: 4, lineHeight: 1.5, whiteSpace: "normal" }}>
-                      Short: {shownDays.join(", ")}{extraDays > 0 ? ` +${extraDays} more` : ""}
-                    </div>
-                  )}
-                </div>
-                <div style={{ textAlign: "right", flexShrink: 0 }}>
-                  <div style={{ fontSize: 9, fontWeight: 700, color: C.red, fontFamily: MONO, letterSpacing: ".06em" }}>{isHoursMode ? "UNDER 8H" : "NOT SUBMITTED"}</div>
-                  <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, marginTop: 2 }}>
-                    {shortDays
-                      ? `${shortDays.length} day${shortDays.length !== 1 ? "s" : ""} short`
-                      : (lastDate ? `Last: ${lastDate}` : "Never submitted")}
-                  </div>
-                </div>
+        <div style={{ overflowY: "auto", flex: 1, padding: "12px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
+          {visible.length === 0
+            ? <div style={{ textAlign: "center", padding: "40px 20px", color: C.muted, fontSize: 12, fontFamily: MONO }}>
+                {filter === "short" ? "✅ No members are under 8h for this period." : filter === "ok" ? "No fully-compliant members yet." : "No hours logged for this period."}
               </div>
-            );
-          })}
+            : visible.map((emp, i) => {
+                const col      = AVC[enriched.indexOf(emp) % AVC.length][0];
+                const barPct   = Math.round((emp.mins / maxMins) * 100);
+                const totalPct = totalMins > 0 ? Math.round((emp.mins / totalMins) * 100) : 0;
+                const required = wdays.length * REQUIRED_DAILY_MINS;
+                const compPct  = required > 0 ? Math.min(100, Math.round((emp.mins / required) * 100)) : 100;
+                const isShort  = !emp.compliant;
+                return (
+                  <div key={emp.id} style={{ background: "#F5F1EC", border: `1px solid ${isShort ? `${C.red}40` : C.border}`, borderRadius: 10, padding: "13px 14px", animation: "wpFadeIn .2s ease both" }}>
+                    <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+                      <div style={{ width: 36, height: 36, borderRadius: 10, background: `${col}20`, border: `1px solid ${col}40`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: col, flexShrink: 0, marginTop: 1 }}>
+                        {emp.avatar || getInitials(emp.name)}
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        {/* Row 1: name + hours + badge */}
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 2 }}>
+                          <div style={{ fontSize: 12, fontWeight: 700, color: "#0A0A0A", fontFamily: SYNE }}>{emp.name}</div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                            {isShort
+                              ? <span style={{ fontSize: 9, fontWeight: 700, color: C.red, background: `${C.red}14`, border: `1px solid ${C.red}30`, borderRadius: 5, padding: "2px 7px", fontFamily: MONO }}>
+                                  {emp.shortDays.length} day{emp.shortDays.length !== 1 ? "s" : ""} short · −{fmtM(emp.missingMins)}
+                                </span>
+                              : <span style={{ fontSize: 9, fontWeight: 700, color: C.green, background: `${C.green}14`, border: `1px solid ${C.green}30`, borderRadius: 5, padding: "2px 7px", fontFamily: MONO }}>✓ On track</span>
+                            }
+                            <span style={{ fontSize: 12, fontWeight: 700, color: isShort ? C.red : C.green, fontFamily: MONO }}>{fmtM(emp.mins)}</span>
+                          </div>
+                        </div>
+                        {/* Row 2: team + reports */}
+                        <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 7 }}>
+                          {emp.team || emp.pos || "Member"} · {emp.count} report{emp.count !== 1 ? "s" : ""} · {totalPct}% of team total
+                        </div>
+                        {/* Progress bar: vs required */}
+                        <div style={{ position: "relative", height: 6, borderRadius: 3, background: isShort ? `${C.red}20` : `${C.green}20`, overflow: "hidden" }}>
+                          <div style={{ position: "absolute", left: 0, top: 0, height: "100%", width: `${compPct}%`, background: isShort ? (compPct >= 75 ? C.amber : C.red) : C.green, borderRadius: 3, transition: "width .5s ease" }} />
+                        </div>
+                        <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginTop: 4, display: "flex", justifyContent: "space-between" }}>
+                          <span>{compPct}% of required hours</span>
+                          <span>{fmtM(emp.mins)} / {fmtM(required)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+          }
         </div>
 
         {/* Footer */}
         <div style={{ padding: "12px 16px", borderTop: `1px solid ${C.border}`, flexShrink: 0, display: "flex", justifyContent: "flex-end" }}>
-          <button onClick={onClose}
-            style={{ padding: "8px 22px", borderRadius: 8, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}>
-            Close
-          </button>
+          <button onClick={onClose} style={{ padding: "8px 22px", borderRadius: 8, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}>Close</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/*  MISSING REPORTS MODAL (ADMIN)  */
+function MissingReportsModal({ missingEmps, reports, users, dateLabel, onClose }) {
+  const ovl = { position: "fixed", inset: 0, background: "rgba(0,0,0,.72)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: "48px 20px 24px", overflowY: "auto", animation: "wpFadeIn .2s ease", backdropFilter: "blur(2px)" };
+  const isHoursMode = missingEmps.some(e => Array.isArray(e.shortDays));
+  const [selectedEmp, setSelectedEmp] = useState(null);
+
+  /* Format minutes → "2h 30m" or "45m" */
+  const fmtMins = m => { const h = Math.floor(m / 60), mn = m % 60; return h > 0 ? `${h}h${mn > 0 ? ` ${mn}m` : ""}` : `${mn}m`; };
+
+  /* Per-day detail for the selected employee */
+  const dayDetails = useMemo(() => {
+    if (!selectedEmp || !Array.isArray(selectedEmp.shortDays)) return [];
+    const empReps = reports.filter(r => r.userId === selectedEmp.id);
+    return selectedEmp.shortDays.map(day => {
+      const logged  = empReps.filter(r => r.date === day).reduce((s, r) => s + (parseInt(r.minutes) || 0), 0);
+      const missing = Math.max(0, 480 - logged);
+      const pct     = Math.min(100, Math.round((logged / 480) * 100));
+      return { date: day, logged, missing, pct };
+    }).sort((a, b) => b.date.localeCompare(a.date));
+  }, [selectedEmp, reports]);
+
+  const empCol = selectedEmp ? AVC[missingEmps.findIndex(e => e.id === selectedEmp.id) % AVC.length]?.[0] || C.accent : null;
+
+  return (
+    <div style={ovl} onClick={e => { if (e.target === e.currentTarget) { selectedEmp ? setSelectedEmp(null) : onClose(); } }}>
+      <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, width: "100%", maxWidth: 560, overflow: "hidden", boxShadow: "0 24px 64px rgba(0,0,0,.55)", maxHeight: "80vh", display: "flex", flexDirection: "column", animation: "wpPop .32s cubic-bezier(.34,1.56,.64,1)" }}>
+
+        {/* Header */}
+        <div style={{ background: "linear-gradient(135deg,#EF4444 0%,#DC2626 60%,#B91C1C 100%)", padding: "18px 20px 16px", flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              {selectedEmp && (
+                <button onClick={() => setSelectedEmp(null)}
+                  style={{ background: "rgba(0,0,0,.25)", border: "none", color: "#fff", borderRadius: 7, padding: "4px 10px", fontSize: 11, cursor: "pointer", fontFamily: MONO, display: "flex", alignItems: "center", gap: 4 }}>
+                  ← Back
+                </button>
+              )}
+              <div>
+                <div style={{ fontFamily: SYNE, fontSize: 16, fontWeight: 700, color: "#fff" }}>
+                  {selectedEmp ? `📅 ${selectedEmp.name}` : "⚠️ Missing Reports"}
+                </div>
+                <div style={{ fontSize: 10, color: "rgba(255,255,255,.75)", fontFamily: MONO, marginTop: 3 }}>
+                  {selectedEmp
+                    ? `${dayDetails.length} short day${dayDetails.length !== 1 ? "s" : ""} · ${dateLabel}`
+                    : `Period: ${dateLabel}`}
+                </div>
+              </div>
+            </div>
+            <button onClick={onClose} style={{ background: "rgba(0,0,0,.3)", border: "none", color: "#fff", borderRadius: 8, width: 30, height: 30, fontSize: 16, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>×</button>
+          </div>
+          {!selectedEmp && (
+            <div style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, background: "rgba(0,0,0,.2)", borderRadius: 7, padding: "5px 12px" }}>
+              <span style={{ fontSize: 20, fontWeight: 800, color: "#fff", fontFamily: SYNE }}>{missingEmps.length}</span>
+              <span style={{ fontSize: 10, color: "rgba(255,255,255,.8)", fontFamily: MONO }}>employee{missingEmps.length !== 1 ? "s" : ""} {isHoursMode ? "under 8h logged" : "without submission"}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Body */}
+        <div style={{ overflowY: "auto", flex: 1, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 8 }}>
+
+          {/* ── DETAIL VIEW ── */}
+          {selectedEmp ? (
+            dayDetails.length === 0
+              ? <div style={{ textAlign: "center", padding: "40px 20px", color: C.muted, fontSize: 12, fontFamily: MONO }}>No short days found for this period.</div>
+              : dayDetails.map(({ date, logged, missing, pct }) => (
+                <div key={date} style={{ background: "#F5F1EC", border: `1px solid ${C.border}`, borderRadius: 10, padding: "13px 14px", animation: "wpFadeIn .2s ease both" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: "#0A0A0A", fontFamily: SYNE }}>{fmtDate(date)}</div>
+                    <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                      <span style={{ fontSize: 10, color: C.green, fontFamily: MONO, fontWeight: 600 }}>✓ {fmtMins(logged)}</span>
+                      <span style={{ fontSize: 10, color: C.red,   fontFamily: MONO, fontWeight: 600 }}>✗ {fmtMins(missing)} short</span>
+                    </div>
+                  </div>
+                  {/* Progress bar */}
+                  <div style={{ height: 7, borderRadius: 4, background: `${C.red}22`, overflow: "hidden" }}>
+                    <div style={{ height: "100%", width: `${pct}%`, borderRadius: 4, background: pct >= 80 ? C.green : pct >= 50 ? C.amber : C.red, transition: "width .5s ease" }} />
+                  </div>
+                  <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginTop: 5, display: "flex", justifyContent: "space-between" }}>
+                    <span>{pct}% of 8h target</span>
+                    <span>{fmtMins(logged)} / 8h 0m</span>
+                  </div>
+                </div>
+              ))
+
+          ) : (
+          /* ── LIST VIEW ── */
+            missingEmps.length === 0
+              ? <div style={{ textAlign: "center", padding: "40px 20px", color: C.muted, fontSize: 12, fontFamily: MONO }}>
+                  {isHoursMode ? "✅ Everyone logged 8h on every weekday this period." : "✅ All employees have submitted for this period."}
+                </div>
+              : missingEmps.map((emp, i) => {
+                  const lead      = users.find(u => u.id === emp.leadId);
+                  const lastRep   = reports.filter(r => r.userId === emp.id).sort((a, b) => b.date.localeCompare(a.date))[0];
+                  const lastDate  = lastRep ? fmtDate(lastRep.date) : null;
+                  const col       = AVC[i % AVC.length][0];
+                  const shortDays = Array.isArray(emp.shortDays) ? emp.shortDays : null;
+                  const clickable = !!shortDays;
+                  return (
+                    <div key={emp.id}
+                      onClick={() => { if (clickable) setSelectedEmp(emp); }}
+                      onMouseEnter={e => { if (clickable) { e.currentTarget.style.background = "rgba(59,130,246,.07)"; e.currentTarget.style.borderColor = `${C.accent}40`; } }}
+                      onMouseLeave={e => { e.currentTarget.style.background = "#F5F1EC"; e.currentTarget.style.borderColor = C.border; }}
+                      style={{ background: "#F5F1EC", border: `1px solid ${C.border}`, borderRadius: 10, padding: "12px 14px", display: "flex", alignItems: "center", gap: 12, cursor: clickable ? "pointer" : "default", transition: "background .15s, border-color .15s" }}>
+                      <div style={{ width: 38, height: 38, borderRadius: 10, background: `${col}20`, border: `1px solid ${col}40`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: col, flexShrink: 0 }}>
+                        {emp.avatar || getInitials(emp.name)}
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 12, fontWeight: 700, color: "#0A0A0A", fontFamily: SYNE }}>{emp.name}</div>
+                        <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, marginTop: 2 }}>
+                          {emp.team || "—"}{lead ? ` · Lead: ${lead.name}` : ""}
+                        </div>
+                      </div>
+                      <div style={{ textAlign: "right", flexShrink: 0, display: "flex", alignItems: "center", gap: 8 }}>
+                        <div>
+                          <div style={{ fontSize: 9, fontWeight: 700, color: C.red, fontFamily: MONO, letterSpacing: ".06em" }}>{isHoursMode ? "UNDER 8H" : "NOT SUBMITTED"}</div>
+                          <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, marginTop: 2 }}>
+                            {shortDays ? `${shortDays.length} day${shortDays.length !== 1 ? "s" : ""} short` : (lastDate ? `Last: ${lastDate}` : "Never submitted")}
+                          </div>
+                        </div>
+                        {clickable && <span style={{ fontSize: 16, color: C.muted, lineHeight: 1 }}>›</span>}
+                      </div>
+                    </div>
+                  );
+                })
+          )}
+        </div>
+
+        {/* Footer */}
+        <div style={{ padding: "12px 16px", borderTop: `1px solid ${C.border}`, flexShrink: 0, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          {selectedEmp
+            ? <button onClick={() => setSelectedEmp(null)} style={{ padding: "8px 18px", borderRadius: 8, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}>← Back to list</button>
+            : <span />}
+          <button onClick={onClose} style={{ padding: "8px 22px", borderRadius: 8, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}>Close</button>
         </div>
       </div>
     </div>
@@ -2770,6 +2958,7 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
   const [q, setQ] = useState("");
   const [viewReport, setViewReport] = useState(null);
   const [showMissing, setShowMissing] = useState(false);
+  const [showHoursBreakdown, setShowHoursBreakdown] = useState(false);
   const [leadTrackerDate, setLeadTrackerDate] = useState(DEMO_TODAY);
 
   /* Normalise a field value for comparison: trim + lowercase */
@@ -2877,6 +3066,13 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
     });
   }, [availableUsers]);
 
+  /* Per-user breakdown for the Hours Breakdown modal */
+  const adminMemberBreakdown = useMemo(() => availableUsers.map(u => {
+    const empReps = filteredRows.filter(r => r.userId === u.id);
+    const mins    = empReps.reduce((s, r) => s + (parseInt(r.minutes) || 0), 0);
+    return { ...u, count: empReps.length, mins };
+  }).filter(u => u.mins > 0), [availableUsers, filteredRows]);
+
   const leadBreakdown = users.filter(u => u.role === "lead").map((l, idx) => {
     const color    = l.color || AVC[idx % AVC.length][0];
     const lr       = filteredRows.filter(r => r.leadId === l.id);
@@ -2892,6 +3088,7 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
     <div style={{ padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
       {viewReport  && <ReportDetailModal  report={viewReport}  users={users} onClose={() => setViewReport(null)} />}
       {showMissing && <MissingReportsModal missingEmps={missingEmps} reports={reports} users={users} dateLabel={dateLabel} onClose={() => setShowMissing(false)} />}
+      {showHoursBreakdown && <HoursBreakdownModal members={adminMemberBreakdown} dateLabel={dateLabel} totalMins={totalMins} periodWeekdays={adminPeriodWeekdays} minsByUserDay={adminMinsByUserDay} onClose={() => setShowHoursBreakdown(false)} />}
 
       {/*  CSV Time-Log Export Panel  */}
       <div style={{ background: "linear-gradient(135deg,rgba(16,185,129,.07),rgba(6,182,212,.05))", border: `1px solid ${C.green}30`, borderRadius: 12, padding: "14px 20px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
@@ -2989,7 +3186,11 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
           title={missingCount > 0 ? "Click to see who is under 8h" : undefined}>
           <StatCard icon="⚠️" label="Missing Reports" value={missingCount} sub={filter === "today" ? "Under 8h logged today" : `Under 8h on a weekday  ${dateLabel}`} color={C.red} />
         </div>
-        <StatCard icon="⏱️"  label="Total Hours"     value={fmtMins(totalMins)} sub="Org-wide logged"                color={C.cyan} />
+        <div onClick={() => totalMins > 0 && setShowHoursBreakdown(true)}
+          style={{ cursor: totalMins > 0 ? "pointer" : "default" }}
+          title={totalMins > 0 ? "Click to see breakdown by member" : undefined}>
+          <StatCard icon="⏱️" label="Total Hours" value={fmtMins(totalMins)} sub="Org-wide · click to expand" color={C.cyan} />
+        </div>
       </div>
 
       <div>
@@ -5707,7 +5908,7 @@ export default function App() {
       <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, height: "100vh", overflow: "hidden", position: "relative", zIndex: 1 }}>
         <Topbar title={meta.title} subtitle={meta.subtitle} user={user} role={role} notifications={notifications} onMarkRead={markRead} onMarkAllRead={markAllRead} scrolled={mainScrolled} />
         <main onScroll={e => setMainScrolled(e.currentTarget.scrollTop > 8)} style={{ flex: 1, overflowY: "auto", background: "transparent" }}>
-          <div key={page} style={{ animation: "wpFadeInUp .32s cubic-bezier(.34,1.56,.64,1) both" }}>
+          <div key={page} style={{ animation: "wpFadeIn .3s ease both" }}>
             {renderPage()}
           </div>
         </main>
