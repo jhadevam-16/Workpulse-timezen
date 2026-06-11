@@ -5703,7 +5703,9 @@ export default function App() {
   const [csvRows, setCsvRows] = useState(0);
 
   /*  Fetch fresh users + reports from SQL  called on mount and on every page navigation  */
+  const lastRefreshAt = useRef(0);
   const refreshData = useCallback(() => {
+    lastRefreshAt.current = Date.now();
     dbLoadUsers().then(dbUsers => {
       const activeUsers = dbUsers.length > 0 ? dbUsers : [];
       if (dbUsers.length > 0) setUsers(dbUsers);
@@ -5716,6 +5718,26 @@ export default function App() {
 
   /*  On mount: initial load  */
   useEffect(() => { refreshData(); }, [refreshData]);
+
+  /*  Auto-refresh data every 5 minutes while the user is logged in  */
+  useEffect(() => {
+    if (!user) return;
+    const id = setInterval(refreshData, 5 * 60 * 1000);
+    return () => clearInterval(id);
+  }, [user, refreshData]);
+
+  /*  Date-rollover guard: check every 60s + on tab focus.
+      If the calendar day has changed since the module loaded, do a full
+      page reload so DEMO_TODAY and all date-derived constants recompute.  */
+  useEffect(() => {
+    const checkDate = () => {
+      const realToday = _fmt(new Date());
+      if (realToday !== DEMO_TODAY) { window.location.reload(); return; }
+    };
+    const id = setInterval(checkDate, 60_000);
+    window.addEventListener("focus", checkDate);
+    return () => { clearInterval(id); window.removeEventListener("focus", checkDate); };
+  }, []);
 
   /* Track the highest user count we've ever seen from the DB  used as a
      floor so dbSyncUsers is never called with fewer users than we know exist. */
@@ -5845,18 +5867,20 @@ export default function App() {
     };
   }, [user, handleLogout]);
 
-  /* ── Security: validate session hasn't been tampered with on tab focus ── */
+  /* ── Security: validate session + refresh stale data on tab focus ── */
   useEffect(() => {
     if (!user) return;
     const onFocus = () => {
       try {
         const stored = JSON.parse(localStorage.getItem("wp_session") || "null");
-        if (!stored || stored.id !== user.id) handleLogout();
-      } catch (_) { handleLogout(); }
+        if (!stored || stored.id !== user.id) { handleLogout(); return; }
+      } catch (_) { handleLogout(); return; }
+      /* Refresh data if it's been more than 2 minutes since last fetch */
+      if (Date.now() - lastRefreshAt.current > 2 * 60 * 1000) refreshData();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [user, handleLogout]);
+  }, [user, handleLogout, refreshData]);
 
   /* Persist page navigation so refresh lands on the same page */
   const handleSetPage = p => { localStorage.setItem("wp_page", p); setPage(p); refreshData(); };
