@@ -1625,7 +1625,11 @@ function LeadDashboard({ user, reports, users = [], addReport, editReport }) {
   /* Edit state for lead's own submissions (My Recent Submissions section) */
   const [leadEditId, setLeadEditId] = useState(null);
   const [leadEditForm, setLeadEditForm] = useState({});
+  const [submissionDate, setSubmissionDate] = useState("");
   const myOwnReports = useMemo(() => reports.filter(r => r.userId === user.id).sort((a, b) => b.date.localeCompare(a.date)), [reports, user.id]);
+  /* 30-day edit window lower bound (matches EDIT_CUTOFF_DAYS) */
+  const editMinDate = useMemo(() => { const d = new Date(_today); d.setDate(d.getDate() - EDIT_CUTOFF_DAYS); return _fmt(d); }, []);
+  const displayedReports = submissionDate ? myOwnReports.filter(r => r.date === submissionDate) : myOwnReports.slice(0, 10);
 
   const startLeadEdit = (r) => {
     setLeadEditId(r.id);
@@ -1701,15 +1705,45 @@ function LeadDashboard({ user, reports, users = [], addReport, editReport }) {
 
       {/*  Lead's Own Recent Submissions  */}
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, overflow: "hidden" }}>
-        <div style={{ padding: "14px 18px", borderBottom: `1px solid ${C.border}` }}>
-          <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A" }}>📋 My Recent Submissions</div>
-          <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO }}>Your own submitted reports  click  to edit</div>
+        <div style={{ padding: "14px 18px", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+          <div>
+            <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A" }}>
+              {submissionDate ? `📅 Showing entries on ${fmtDate(submissionDate)}` : "📋 My Recent Submissions"}
+            </div>
+            {!submissionDate && (
+              <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO }}>Last 10 entries · click ✎ to edit</div>
+            )}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, background: "#F5F1EC", border: `1px solid ${C.border}`, borderRadius: 8, padding: "5px 10px" }}>
+              <span style={{ fontSize: 11, color: C.muted, fontFamily: MONO }}>📅</span>
+              <input
+                type="date"
+                value={submissionDate}
+                min={editMinDate}
+                max={DEMO_TODAY}
+                onChange={e => { setSubmissionDate(e.target.value); setLeadEditId(null); }}
+                style={{ border: "none", background: "transparent", fontSize: 11, color: "#0A0A0A", outline: "none", fontFamily: MONO, cursor: "pointer" }}
+                title="Pick a date to view/edit reports (within last 30 days)"
+              />
+            </div>
+            {submissionDate && (
+              <button
+                onClick={() => { setSubmissionDate(""); setLeadEditId(null); }}
+                style={{ padding: "5px 11px", borderRadius: 7, border: `1px solid ${C.border}`, background: "transparent", color: C.muted, fontSize: 10, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}
+                title="Clear date filter — show recent entries">
+                ✕ Clear
+              </button>
+            )}
+          </div>
         </div>
         <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 8, maxHeight: 400, overflowY: "auto" }}>
-          {myOwnReports.length === 0 && (
-            <div style={{ textAlign: "center", padding: "28px", color: C.muted, fontSize: 12 }}>No reports submitted yet. Use Log Time to add entries.</div>
+          {displayedReports.length === 0 && (
+            <div style={{ textAlign: "center", padding: "28px", color: C.muted, fontSize: 12, fontFamily: MONO }}>
+              {submissionDate ? `No entries logged on ${fmtDate(submissionDate)}.` : "No reports submitted yet. Use Log Time to add entries."}
+            </div>
           )}
-          {myOwnReports.slice(0, 10).map(r => (
+          {displayedReports.map(r => (
             leadEditId === r.id ? (
               <div key={r.id} style={{ background: "#F5F1EC", border: `1px solid ${C.accent}40`, borderRadius: 9, padding: "12px 13px" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 9 }}>
