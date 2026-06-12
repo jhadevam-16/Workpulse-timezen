@@ -498,6 +498,11 @@ function filterByDate(reports, filter, customFrom, customTo) {
   const safeDate = d => (d ? String(d).trim() : "");
   if (filter === "today")
     return reports.filter(r => safeDate(r.date) === DEMO_TODAY);
+  if (filter === "yesterday") {
+    const d = new Date(_today); d.setDate(d.getDate() - 1);
+    const yest = _fmt(d);
+    return reports.filter(r => safeDate(r.date) === yest);
+  }
   if (filter === "current_week") {
     const d = new Date(_today);
     const dow = d.getDay();
@@ -532,6 +537,11 @@ function filterByDate(reports, filter, customFrom, customTo) {
    Returns null for "all"/unbounded ranges so the caller can pick a fallback. */
 function getPeriodRange(filter, customFrom, customTo) {
   if (filter === "today") return { from: DEMO_TODAY, to: DEMO_TODAY };
+  if (filter === "yesterday") {
+    const d = new Date(_today); d.setDate(d.getDate() - 1);
+    const yest = _fmt(d);
+    return { from: yest, to: yest };
+  }
   if (filter === "current_week") {
     const d = new Date(_today); const dow = d.getDay();
     d.setDate(d.getDate() - (dow === 0 ? 6 : dow - 1));
@@ -581,6 +591,10 @@ function fullDayUserIds(dayReports) {
 /* Returns a compact "DD Mon – DD Mon" range string for week/month filters, null otherwise */
 function getFilterDateStr(filter) {
   const fmt = dt => dt.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+  if (filter === "yesterday") {
+    const d = new Date(_today); d.setDate(d.getDate() - 1);
+    return fmt(d);
+  }
   if (filter === "current_week") {
     const d = new Date(_today); const dow = d.getDay();
     d.setDate(d.getDate() - (dow === 0 ? 6 : dow - 1));
@@ -689,9 +703,9 @@ function StatCard({ icon, label, value, sub, color, trend, delay = "" }) {
         <div style={{ width: 42, height: 42, borderRadius: 11, background: `${color}18`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 19, transition: "transform .3s cubic-bezier(.34,1.56,.64,1)", transform: hovered ? "scale(1.1) rotate(-4deg)" : "none" }}>{icon}</div>
         {trend !== undefined && <span style={{ fontSize: 11, color: trend >= 0 ? C.green : C.red, background: trend >= 0 ? `${C.green}15` : `${C.red}15`, padding: "3px 8px", borderRadius: 20, fontFamily: MONO, fontWeight: 600 }}>{trend >= 0 ? "↗" : "↘"}{Math.abs(trend)}%</span>}
       </div>
-      <div style={{ fontFamily: SYNE, fontSize: 28, fontWeight: 700, color: "#0A0A0A", marginBottom: 3 }}>{displayed}</div>
-      <div style={{ fontSize: 13, fontWeight: 600, color: C.dim, marginBottom: 2 }}>{label}</div>
-      {sub && <div style={{ fontSize: 11, color: C.muted, fontFamily: MONO }}>{sub}</div>}
+      <div style={{ fontFamily: SYNE, fontSize: 30, fontWeight: 700, color: "#0A0A0A", marginBottom: 3 }}>{displayed}</div>
+      <div style={{ fontSize: 14, fontWeight: 600, color: C.dim, marginBottom: 2 }}>{label}</div>
+      {sub && <div style={{ fontSize: 12, color: C.muted, fontFamily: MONO }}>{sub}</div>}
       <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: hovered ? 3 : 2, background: `linear-gradient(90deg,${color},transparent)`, opacity: hovered ? 1 : .65, transition: "height .25s ease, opacity .25s ease" }} />
     </div>
   );
@@ -709,10 +723,11 @@ const ChartTooltip = ({ active, payload, label }) => {
 };
 
 /*  DATE FILTER  */
-function DateFilter({ filter, setFilter, customFrom, setCustomFrom, customTo, setCustomTo }) {
+function DateFilter({ filter, setFilter, customFrom, setCustomFrom, customTo, setCustomTo, options }) {
+  const buttons = options || [["today","📅 Today"],["current_week","📆 Current Week"],["past_week","📅 Past Week"],["month","🗓️ Month"],["all","All Time"],["custom","✏️ Custom"]];
   return (
     <div style={{ display: "flex", gap: 7, alignItems: "center", flexWrap: "wrap" }}>
-      {[["today","📅 Today"],["current_week","📆 Current Week"],["past_week","📅 Past Week"],["month","🗓️ Month"],["all","All Time"],["custom","✏️ Custom"]].map(([k, l]) => (
+      {buttons.map(([k, l]) => (
         <button key={k} onClick={() => setFilter(k)}
           onMouseEnter={e => { if (filter !== k) { e.currentTarget.style.background = "rgba(59,130,246,.07)"; e.currentTarget.style.borderColor = `${C.accent}55`; e.currentTarget.style.color = C.dim; e.currentTarget.style.transform = "translateY(-1px)"; } }}
           onMouseLeave={e => { if (filter !== k) { e.currentTarget.style.background = "transparent"; e.currentTarget.style.borderColor = C.border; e.currentTarget.style.color = C.muted; e.currentTarget.style.transform = "none"; } }}
@@ -909,8 +924,8 @@ function LogTimeForm({ user, users = [], addReport }) {
       <div style={{ padding: "14px 20px", borderBottom: `1px solid ${C.border}`, background: "linear-gradient(135deg,rgba(59,130,246,.08),rgba(99,102,241,.05))", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <div style={{ fontFamily: SYNE, fontSize: 14, fontWeight: 700, color: "#0A0A0A" }}>⏱️ Log Time</div>
         <div style={{ textAlign: "right" }}>
-          <div style={{ fontSize: 11, fontWeight: 600, color: C.dim, fontFamily: MONO }}>{user?.email || ""}</div>
-          <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO }}>{fmtDate(form.date)}</div>
+          <div style={{ fontSize: 13, fontWeight: 600, color: C.dim, fontFamily: MONO }}>{user?.email || ""}</div>
+          <div style={{ fontSize: 11, color: C.muted, fontFamily: MONO }}>{fmtDate(form.date)}</div>
         </div>
       </div>
 
@@ -1442,7 +1457,7 @@ function EmpTable({ employees, leads = [], showLead = true, onClickEmployee }) {
                           onClick={() => onClickEmployee && onClickEmployee(emp)}
                           style={{ background: "none", border: "none", padding: 0, fontSize: 12, fontWeight: 600, color: onClickEmployee ? C.accent : C.text, cursor: onClickEmployee ? "pointer" : "default", textDecoration: onClickEmployee ? "underline" : "none", textUnderlineOffset: 2 }}
                         >{emp.name}</button>
-                        <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO }}>{emp.email}</div>
+                        <div style={{ fontSize: 12, color: C.dim, fontFamily: MONO }}>{emp.email}</div>
                       </div>
                     </div>
                   </td>
@@ -1705,88 +1720,88 @@ function LeadDashboard({ user, reports, users = [], addReport, editReport }) {
 
       {/*  Lead's Own Recent Submissions  */}
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 16, overflow: "hidden" }}>
-        <div style={{ padding: "14px 18px", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+        <div style={{ padding: "16px 20px", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
           <div>
-            <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A" }}>
+            <div style={{ fontFamily: SYNE, fontSize: 18, fontWeight: 700, color: "#0A0A0A" }}>
               {submissionDate ? `📅 Showing entries on ${fmtDate(submissionDate)}` : "📋 My Recent Submissions"}
             </div>
             {!submissionDate && (
-              <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO }}>Last 10 entries · click ✎ to edit</div>
+              <div style={{ fontSize: 13, color: C.muted, fontFamily: MONO, marginTop: 3 }}>Last 10 entries · click ✎ to edit</div>
             )}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 6, background: "#F5F1EC", border: `1px solid ${C.border}`, borderRadius: 8, padding: "5px 10px" }}>
-              <span style={{ fontSize: 11, color: C.muted, fontFamily: MONO }}>📅</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 7, background: "#F5F1EC", border: `1px solid ${C.border}`, borderRadius: 8, padding: "7px 14px" }}>
+              <span style={{ fontSize: 15, color: C.muted, fontFamily: MONO }}>📅</span>
               <input
                 type="date"
                 value={submissionDate}
                 min={editMinDate}
                 max={DEMO_TODAY}
                 onChange={e => { setSubmissionDate(e.target.value); setLeadEditId(null); }}
-                style={{ border: "none", background: "transparent", fontSize: 11, color: "#0A0A0A", outline: "none", fontFamily: MONO, cursor: "pointer" }}
+                style={{ border: "none", background: "transparent", fontSize: 14, color: "#0A0A0A", outline: "none", fontFamily: MONO, cursor: "pointer" }}
                 title="Pick a date to view/edit reports (within last 30 days)"
               />
             </div>
             {submissionDate && (
               <button
                 onClick={() => { setSubmissionDate(""); setLeadEditId(null); }}
-                style={{ padding: "5px 11px", borderRadius: 7, border: `1px solid ${C.border}`, background: "transparent", color: C.muted, fontSize: 10, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}
+                style={{ padding: "7px 15px", borderRadius: 7, border: `1px solid ${C.border}`, background: "transparent", color: C.muted, fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: MONO }}
                 title="Clear date filter — show recent entries">
                 ✕ Clear
               </button>
             )}
           </div>
         </div>
-        <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 8, maxHeight: 400, overflowY: "auto" }}>
+        <div style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 10, maxHeight: 460, overflowY: "auto" }}>
           {displayedReports.length === 0 && (
-            <div style={{ textAlign: "center", padding: "28px", color: C.muted, fontSize: 12, fontFamily: MONO }}>
+            <div style={{ textAlign: "center", padding: "32px", color: C.muted, fontSize: 14, fontFamily: MONO }}>
               {submissionDate ? `No entries logged on ${fmtDate(submissionDate)}.` : "No reports submitted yet. Use Log Time to add entries."}
             </div>
           )}
           {displayedReports.map(r => (
             leadEditId === r.id ? (
-              <div key={r.id} style={{ background: "#F5F1EC", border: `1px solid ${C.accent}40`, borderRadius: 9, padding: "12px 13px" }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 9 }}>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: C.accent, fontFamily: MONO }}> Editing  {fmtDate(r.date)}</div>
-                  <button onClick={() => setLeadEditId(null)} style={{ background: "transparent", border: "none", color: C.muted, fontSize: 14, cursor: "pointer", padding: 2 }}>×</button>
+              <div key={r.id} style={{ background: "#F5F1EC", border: `1px solid ${C.accent}40`, borderRadius: 10, padding: "16px 18px" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: C.accent, fontFamily: MONO }}>✎ Editing · {fmtDate(r.date)}</div>
+                  <button onClick={() => setLeadEditId(null)} style={{ background: "transparent", border: "none", color: C.muted, fontSize: 20, cursor: "pointer", padding: 2 }}>×</button>
                 </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 8 }}>
-                    <div><div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 3 }}>PROJECT</div><input type="text" value={leadEditForm.project} onChange={e => setLeadEditForm(f => ({ ...f, project: e.target.value }))} style={inpE} /></div>
-                    <div><div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 3 }}>JIRA NO</div><input type="text" value={leadEditForm.jiraNo || ""} onChange={e => setLeadEditForm(f => ({ ...f, jiraNo: e.target.value }))} style={inpE} /></div>
-                    <div><div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 3 }}>LOCATION</div><select value={leadEditForm.location} onChange={e => setLeadEditForm(f => ({ ...f, location: e.target.value }))} style={inpE}>{LOG_LOC_OPTS.map(l => <option key={l} value={l}>{FL[l] || ""} {l}</option>)}</select></div>
-                    <div><div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 3 }}>DATE</div><input type="date" value={leadEditForm.date} onChange={e => setLeadEditForm(f => ({ ...f, date: e.target.value }))} max={DEMO_TODAY} style={{ ...inpE, cursor: "pointer", fontFamily: MONO }} /></div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 12 }}>
+                    <div><div style={{ fontSize: 12, color: C.muted, fontFamily: MONO, marginBottom: 5 }}>PROJECT</div><input type="text" value={leadEditForm.project} onChange={e => setLeadEditForm(f => ({ ...f, project: e.target.value }))} style={inpE} /></div>
+                    <div><div style={{ fontSize: 12, color: C.muted, fontFamily: MONO, marginBottom: 5 }}>JIRA NO</div><input type="text" value={leadEditForm.jiraNo || ""} onChange={e => setLeadEditForm(f => ({ ...f, jiraNo: e.target.value }))} style={inpE} /></div>
+                    <div><div style={{ fontSize: 12, color: C.muted, fontFamily: MONO, marginBottom: 5 }}>LOCATION</div><select value={leadEditForm.location} onChange={e => setLeadEditForm(f => ({ ...f, location: e.target.value }))} style={inpE}>{LOG_LOC_OPTS.map(l => <option key={l} value={l}>{FL[l] || ""} {l}</option>)}</select></div>
+                    <div><div style={{ fontSize: 12, color: C.muted, fontFamily: MONO, marginBottom: 5 }}>DATE</div><input type="date" value={leadEditForm.date} onChange={e => setLeadEditForm(f => ({ ...f, date: e.target.value }))} max={DEMO_TODAY} style={{ ...inpE, cursor: "pointer", fontFamily: MONO }} /></div>
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                    <div><div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 3 }}>TASK</div><select value={leadEditForm.task} onChange={e => setLeadEditForm(f => ({ ...f, task: e.target.value }))} style={inpE}>{TASK_OPTS.map(t => <option key={t} value={t}>{TICO[t] || ""} {t}</option>)}</select></div>
-                    <div><div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 3 }}>MINUTES</div><input type="number" value={leadEditForm.minutes} onChange={e => setLeadEditForm(f => ({ ...f, minutes: e.target.value }))} style={inpE} /></div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                    <div><div style={{ fontSize: 12, color: C.muted, fontFamily: MONO, marginBottom: 5 }}>TASK</div><select value={leadEditForm.task} onChange={e => setLeadEditForm(f => ({ ...f, task: e.target.value }))} style={inpE}>{TASK_OPTS.map(t => <option key={t} value={t}>{TICO[t] || ""} {t}</option>)}</select></div>
+                    <div><div style={{ fontSize: 12, color: C.muted, fontFamily: MONO, marginBottom: 5 }}>MINUTES</div><input type="number" value={leadEditForm.minutes} onChange={e => setLeadEditForm(f => ({ ...f, minutes: e.target.value }))} style={inpE} /></div>
                   </div>
-                  <div><div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginBottom: 3 }}>DESCRIPTION</div><textarea rows={2} value={leadEditForm.description} onChange={e => setLeadEditForm(f => ({ ...f, description: e.target.value }))} style={{ ...inpE, resize: "vertical", lineHeight: 1.5 }} /></div>
-                  <div style={{ display: "flex", gap: 7, marginTop: 2 }}>
-                    <button onClick={() => setLeadEditId(null)} style={{ flex: 1, padding: "7px", borderRadius: 6, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 11, fontWeight: 600, cursor: "pointer" }}>Cancel</button>
-                    <button onClick={() => saveLeadEdit(r.id)} style={{ flex: 2, padding: "7px", borderRadius: 6, border: "none", background: GRAD_ACC, color: "#fff", fontSize: 11, fontWeight: 700, fontFamily: SYNE, cursor: "pointer" }}> Save Changes</button>
+                  <div><div style={{ fontSize: 12, color: C.muted, fontFamily: MONO, marginBottom: 5 }}>DESCRIPTION</div><textarea rows={2} value={leadEditForm.description} onChange={e => setLeadEditForm(f => ({ ...f, description: e.target.value }))} style={{ ...inpE, resize: "vertical", lineHeight: 1.6 }} /></div>
+                  <div style={{ display: "flex", gap: 10, marginTop: 2 }}>
+                    <button onClick={() => setLeadEditId(null)} style={{ flex: 1, padding: "11px", borderRadius: 7, border: `1px solid ${C.border}`, background: "transparent", color: C.dim, fontSize: 14, fontWeight: 600, cursor: "pointer" }}>Cancel</button>
+                    <button onClick={() => saveLeadEdit(r.id)} style={{ flex: 2, padding: "11px", borderRadius: 7, border: "none", background: GRAD_ACC, color: "#fff", fontSize: 14, fontWeight: 700, fontFamily: SYNE, cursor: "pointer" }}>💾 Save Changes</button>
                   </div>
                 </div>
               </div>
             ) : (
-              <div key={r.id} style={{ background: "#F5F1EC", border: `1px solid ${C.border}`, borderRadius: 9, padding: "10px 13px" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 4 }}>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: "#0A0A0A" }}>{r.project || r.task || "Work Entry"}</div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span style={{ fontSize: 11, color: C.cyan, fontFamily: MONO, fontWeight: 600 }}>{r.minutes}m</span>
+              <div key={r.id} style={{ background: "#F5F1EC", border: `1px solid ${C.border}`, borderRadius: 10, padding: "15px 18px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 7 }}>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: "#0A0A0A" }}>{r.project || r.task || "Work Entry"}</div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                    <span style={{ fontSize: 15, color: C.cyan, fontFamily: MONO, fontWeight: 700 }}>{r.minutes}m</span>
                     <button onClick={() => startLeadEdit(r)}
                       disabled={!isReportEditable(r.date)}
-                      style={{ padding: "2px 9px", borderRadius: 5, border: `1px solid ${C.border}`, background: "transparent", color: isReportEditable(r.date) ? C.muted : C.border, fontSize: 10, cursor: isReportEditable(r.date) ? "pointer" : "not-allowed", fontFamily: MONO, transition: "all .13s" }}
+                      style={{ padding: "5px 14px", borderRadius: 6, border: `1px solid ${C.border}`, background: "transparent", color: isReportEditable(r.date) ? C.muted : C.border, fontSize: 13, cursor: isReportEditable(r.date) ? "pointer" : "not-allowed", fontFamily: MONO, transition: "all .13s" }}
                       title={isReportEditable(r.date) ? "Edit report" : "Reports older than 30 days cannot be edited"}
                       onMouseEnter={e => { if (isReportEditable(r.date)) { e.currentTarget.style.borderColor = C.accent; e.currentTarget.style.color = C.accent; } }}
                       onMouseLeave={e => { e.currentTarget.style.borderColor = C.border; e.currentTarget.style.color = isReportEditable(r.date) ? C.muted : C.border; }}>
-                      {isReportEditable(r.date) ? " Edit" : " Locked"}</button>
+                      {isReportEditable(r.date) ? "✎ Edit" : "🔒 Locked"}</button>
                   </div>
                 </div>
-                <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, marginBottom: 4 }}>{fmtDate(r.date)}  {r.location}</div>
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  <span style={{ fontSize: 10, padding: "2px 7px", borderRadius: 5, background: `${C.accent}12`, color: C.accent, display: "inline-block", fontFamily: MONO }}>{r.task}</span>
-                  {r.description && <span style={{ fontSize: 10, color: C.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 320 }}>{r.description}</span>}
+                <div style={{ fontSize: 13, color: C.muted, fontFamily: MONO, marginBottom: 8 }}>{fmtDate(r.date)} · {r.location}</div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ fontSize: 13, padding: "4px 11px", borderRadius: 6, background: `${C.accent}12`, color: C.accent, display: "inline-block", fontFamily: MONO, fontWeight: 600 }}>{r.task}</span>
+                  {r.description && <span style={{ fontSize: 13, color: C.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 420 }}>{r.description}</span>}
                 </div>
               </div>
             )
@@ -2590,12 +2605,11 @@ function TeamReportsPage({ user, reports, users }) {
       {/*  Filter Bar  */}
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: "14px 18px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
         <div>
-          <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A", marginBottom: 2 }}>🔎 Date & Team Filter</div>
-          <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO }}>Filter your team's reports by date, member, location or task</div>
+          <div style={{ fontFamily: SYNE, fontSize: 16, fontWeight: 700, color: "#0A0A0A", marginBottom: 3 }}>🔎 Date & Team Filter</div>
+          <div style={{ fontSize: 13, color: C.muted, fontFamily: MONO }}>Filter your team's reports by date, member, location or task</div>
         </div>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
-          <DateFilter filter={filter} setFilter={setFilter} customFrom={customFrom} setCustomFrom={setCustomFrom} customTo={customTo} setCustomTo={setCustomTo} />
-          {/* Member picker */}
+          <DateFilter filter={filter} setFilter={setFilter} customFrom={customFrom} setCustomFrom={setCustomFrom} customTo={customTo} setCustomTo={setCustomTo} options={[["today","📅 Today"],["yesterday","📅 Yesterday"],["current_week","📆 Current Week"],["past_week","📅 Past Week"],["month","🗓️ Month"],["custom","✏️ Custom"]]} />
           <MultiSelectDropdown
             placeholder="All Members"
             options={[{ value: user.id, label: `${user.name} (Me)` }, ...myEmps.map(e => ({ value: e.id, label: e.name }))]}
@@ -2603,7 +2617,6 @@ function TeamReportsPage({ user, reports, users }) {
             onChange={setUserFilter}
             minWidth={190}
           />
-          {/* Location */}
           <MultiSelectDropdown
             placeholder="All Locations"
             options={LOG_LOC_OPTS}
@@ -2611,7 +2624,6 @@ function TeamReportsPage({ user, reports, users }) {
             onChange={setLocFilter}
             colorActive={C.cyan}
           />
-          {/* Task Type */}
           <MultiSelectDropdown
             placeholder="All Task Types"
             options={TASK_OPTS}
@@ -2630,10 +2642,10 @@ function TeamReportsPage({ user, reports, users }) {
             }}
             disabled={filteredRows.length === 0}
             title={filteredRows.length === 0 ? "No reports to export for the current filter" : "Download the current filtered view as Excel"}
-            style={{ padding: "7px 14px", borderRadius: 8, border: `1px solid ${C.green}50`, background: `${C.green}12`, color: C.green, fontSize: 11, fontWeight: 700, cursor: filteredRows.length === 0 ? "not-allowed" : "pointer", opacity: filteredRows.length === 0 ? .5 : 1, fontFamily: MONO, display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}
+            style={{ padding: "7px 11px", borderRadius: 8, border: `1px solid ${C.green}50`, background: `${C.green}12`, color: C.green, fontSize: 16, cursor: filteredRows.length === 0 ? "not-allowed" : "pointer", opacity: filteredRows.length === 0 ? .5 : 1, display: "flex", alignItems: "center" }}
             onMouseEnter={e => { if (filteredRows.length) e.currentTarget.style.background = `${C.green}22`; }}
             onMouseLeave={e => { e.currentTarget.style.background = `${C.green}12`; }}>
-            ⬇️ Download Report
+            ⬇️
           </button>
           {getFilterDateStr(filter) && (
             <span style={{ fontSize: 10, color: C.accent, background: `${C.accent}12`, border: `1px solid ${C.accent}30`, borderRadius: 7, padding: "5px 10px", fontFamily: MONO, fontWeight: 600, whiteSpace: "nowrap" }}>
@@ -3153,8 +3165,8 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
 
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: "14px 18px", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
         <div>
-          <div style={{ fontFamily: SYNE, fontSize: 13, fontWeight: 700, color: "#0A0A0A", marginBottom: 2 }}>🔎 Date & Team Filter</div>
-          <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO }}>Filter company-wide reports by date or team</div>
+          <div style={{ fontFamily: SYNE, fontSize: 16, fontWeight: 700, color: "#0A0A0A", marginBottom: 3 }}>🔎 Date & Team Filter</div>
+          <div style={{ fontSize: 13, color: C.muted, fontFamily: MONO }}>Filter company-wide reports by date or team</div>
         </div>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
           <DateFilter filter={filter} setFilter={setFilter} customFrom={customFrom} setCustomFrom={setCustomFrom} customTo={customTo} setCustomTo={setCustomTo} />
@@ -3199,10 +3211,10 @@ function OrgReportsPage({ reports, users, csvRows = 0, onDownloadCSV, onClearCSV
             }}
             disabled={filteredRows.length === 0}
             title={filteredRows.length === 0 ? "No reports to export for the current filter" : "Download the current filtered view as Excel"}
-            style={{ padding: "7px 14px", borderRadius: 8, border: `1px solid ${C.green}50`, background: `${C.green}12`, color: C.green, fontSize: 11, fontWeight: 700, cursor: filteredRows.length === 0 ? "not-allowed" : "pointer", opacity: filteredRows.length === 0 ? .5 : 1, fontFamily: MONO, display: "flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}
+            style={{ padding: "7px 11px", borderRadius: 8, border: `1px solid ${C.green}50`, background: `${C.green}12`, color: C.green, fontSize: 16, cursor: filteredRows.length === 0 ? "not-allowed" : "pointer", opacity: filteredRows.length === 0 ? .5 : 1, display: "flex", alignItems: "center" }}
             onMouseEnter={e => { if (filteredRows.length) e.currentTarget.style.background = `${C.green}22`; }}
             onMouseLeave={e => { e.currentTarget.style.background = `${C.green}12`; }}>
-            ⬇️ Download Report
+            ⬇️
           </button>
           {getFilterDateStr(filter) && (
             <span style={{ fontSize: 10, color: C.accent, background: `${C.accent}12`, border: `1px solid ${C.accent}30`, borderRadius: 7, padding: "5px 10px", fontFamily: MONO, fontWeight: 600, whiteSpace: "nowrap" }}>
@@ -3607,7 +3619,7 @@ function ProfilePage({ user, role, users, setUsers, setUser }) {
             <div>
               <div style={{ fontFamily: SYNE, fontSize: 22, fontWeight: 700, color: "#0A0A0A", marginBottom: 2 }}>{user.name}</div>
               <div style={{ fontSize: 12, color: C.accent, fontFamily: MONO, textTransform: "capitalize", marginBottom: 3 }}>{user.role || role}</div>
-              <div style={{ fontSize: 13, color: C.muted }}>{user.email || ""}</div>
+              <div style={{ fontSize: 15, color: C.dim }}>{user.email || ""}</div>
             </div>
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
               {saved && <span style={{ fontSize: 11, color: C.green, fontFamily: MONO, background: `${C.green}15`, padding: "4px 10px", borderRadius: 7 }}> Saved</span>}
@@ -5271,10 +5283,10 @@ function ManageUsersPage({ role, user, users, setUsers, setPage, reports = [] })
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                         <Avatar initials={u.avatar} index={i} size={30} radius={7} />
                         <div>
-                          <div style={{ fontSize: 11, fontWeight: 600, color: "#0A0A0A", display: "flex", alignItems: "center", gap: 5 }}>
+                          <div style={{ fontSize: 13, fontWeight: 600, color: "#0A0A0A", display: "flex", alignItems: "center", gap: 5 }}>
                             {u.name}{isMe && <span style={{ fontSize: 9, padding: "1px 5px", borderRadius: 6, background: `${C.accent}20`, color: C.accent, fontFamily: MONO }}>YOU</span>}
                           </div>
-                          <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO }}>{u.email}</div>
+                          <div style={{ fontSize: 12, color: C.dim, fontFamily: MONO }}>{u.email}</div>
                         </div>
                       </div>
                     </td>
@@ -5309,7 +5321,7 @@ function ManageUsersPage({ role, user, users, setUsers, setPage, reports = [] })
             <div style={{ fontSize: 13, color: C.dim, marginBottom: 6 }}>
               <strong>{delTarget?.name}</strong>  <span style={{ fontFamily: MONO, fontSize: 11, color: C.muted }}>{delTarget?.role}</span>
             </div>
-            <div style={{ fontSize: 11, color: C.muted, fontFamily: MONO, marginBottom: 14 }}>{delTarget?.email}</div>
+            <div style={{ fontSize: 13, color: C.dim, fontFamily: MONO, marginBottom: 14 }}>{delTarget?.email}</div>
             <div style={{ background: `${C.red}10`, border: `1px solid ${C.red}30`, borderRadius: 9, padding: "10px 14px", fontSize: 11, color: C.red, marginBottom: 16, textAlign: "left", lineHeight: 1.7 }}>
                This will permanently delete:<br />
                Their account and login access<br />
@@ -5392,8 +5404,8 @@ function Sidebar({ role, page, setPage, collapsed, setCollapsed, user, onLogout 
           onMouseLeave={e => { e.currentTarget.style.transform = "none"; e.currentTarget.style.boxShadow = `0 3px 10px -3px ${C.accent}66`; }}
           style={{ width: 32, height: 32, borderRadius: 8, background: GRAD_ACC, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontSize: 14, cursor: "pointer", transition: "transform .3s cubic-bezier(.34,1.56,.64,1), box-shadow .3s ease", boxShadow: `0 3px 10px -3px ${C.accent}66` }}>⏱️</div>
         {!collapsed && <div style={{ overflow: "hidden" }}>
-          <div style={{ fontFamily: SYNE, fontSize: 15, fontWeight: 800, whiteSpace: "nowrap", background: GRAD_ACC, WebkitBackgroundClip: "text", backgroundClip: "text", WebkitTextFillColor: "transparent", letterSpacing: ".3px" }}>Timezen</div>
-          <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, whiteSpace: "nowrap" }}>Monitoring Portal</div>
+          <div style={{ fontFamily: SYNE, fontSize: 16, fontWeight: 800, whiteSpace: "nowrap", background: GRAD_ACC, WebkitBackgroundClip: "text", backgroundClip: "text", WebkitTextFillColor: "transparent", letterSpacing: ".3px" }}>Timezen</div>
+          <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, whiteSpace: "nowrap" }}>Monitoring Portal</div>
         </div>}
         <button
           onClick={() => setCollapsed(!collapsed)}
@@ -5407,7 +5419,7 @@ function Sidebar({ role, page, setPage, collapsed, setCollapsed, user, onLogout 
           if (item.k.startsWith("_div")) return <div key={item.k} style={{ height: 1, background: C.border, margin: "4px 4px" }} />;
           if (item.k === "_logout") return (
             <button key="_logout" onClick={onLogout} title={collapsed ? "Logout" : ""}
-              style={{ width: "100%", display: "flex", alignItems: "center", gap: 8, padding: collapsed ? "9px 12px" : "9px 10px", borderRadius: 7, border: "1px solid transparent", background: "transparent", color: C.red, fontSize: 12, fontWeight: 500, textAlign: "left", cursor: "pointer", transition: "all .13s" }}
+              style={{ width: "100%", display: "flex", alignItems: "center", gap: 8, padding: collapsed ? "9px 12px" : "9px 10px", borderRadius: 7, border: "1px solid transparent", background: "transparent", color: C.red, fontSize: 13, fontWeight: 500, textAlign: "left", cursor: "pointer", transition: "all .13s" }}
               onMouseEnter={e => { e.currentTarget.style.background = `${C.red}12`; e.currentTarget.style.borderColor = `${C.red}30`; }}
               onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.borderColor = "transparent"; }}>
               <span style={{ width: 18, textAlign: "center", flexShrink: 0 }}>🚪</span>
@@ -5429,7 +5441,7 @@ function Sidebar({ role, page, setPage, collapsed, setCollapsed, user, onLogout 
                 const ic = e.currentTarget.querySelector(".sb-ic");
                 if (ic) { ic.style.transform = "none"; }
               }}
-              style={{ width: "100%", position: "relative", display: "flex", alignItems: "center", gap: 8, padding: collapsed ? "9px 12px" : "9px 10px", borderRadius: 7, border: `1px solid ${active ? C.accent + "30" : "transparent"}`, background: active ? "rgba(59,130,246,.14)" : "transparent", color: active ? C.accent : C.muted, fontSize: 12, fontWeight: active ? 600 : 400, textAlign: "left", cursor: "pointer", transition: "all .15s ease", borderLeft: `2px solid ${active ? C.accent : "transparent"}`, overflow: "hidden" }}>
+              style={{ width: "100%", position: "relative", display: "flex", alignItems: "center", gap: 8, padding: collapsed ? "9px 12px" : "9px 10px", borderRadius: 7, border: `1px solid ${active ? C.accent + "30" : "transparent"}`, background: active ? "rgba(59,130,246,.17)" : "transparent", color: active ? C.accent : C.muted, fontSize: 13, fontWeight: active ? 600 : 400, textAlign: "left", cursor: "pointer", transition: "all .15s ease", borderLeft: `2px solid ${active ? C.accent : "transparent"}`, overflow: "hidden" }}>
               {clickedKey === item.k && <span aria-hidden="true" style={{ position: "absolute", inset: 0, borderRadius: 7, background: `${C.accent}25`, animation: "wpNavRipple .55s ease forwards", pointerEvents: "none" }} />}
               <span className="sb-ic" style={{ width: 18, textAlign: "center", flexShrink: 0, transition: "transform .2s cubic-bezier(.34,1.56,.64,1)", display: "inline-block" }}>{item.icon}</span>
               {!collapsed && <span style={{ whiteSpace: "nowrap", flex: 1 }}>{item.label}</span>}
@@ -5473,8 +5485,8 @@ function Topbar({ title, subtitle, user, role, notifications, onMarkRead, onMark
   return (
     <header style={{ height: 56, background: C.sidebar, borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", padding: "0 20px", gap: 12, position: "sticky", top: 0, zIndex: 9, flexShrink: 0, transition: "box-shadow .25s ease", boxShadow: scrolled ? "0 4px 24px -4px rgba(0,0,0,0.14)" : "none" }}>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div key={title} style={{ fontFamily: SYNE, fontSize: 15, fontWeight: 700, color: "#0A0A0A", animation: "wpFadeInUp .28s ease both" }}>{title}</div>
-        {subtitle && <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{subtitle}</div>}
+        <div key={title} style={{ fontFamily: SYNE, fontSize: 17, fontWeight: 700, color: "#0A0A0A", animation: "wpFadeInUp .28s ease both" }}>{title}</div>
+        {subtitle && <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{subtitle}</div>}
       </div>
       {role !== "employee" && (
       <div style={{ position: "relative" }}>
@@ -5488,10 +5500,10 @@ function Topbar({ title, subtitle, user, role, notifications, onMarkRead, onMark
         {open && (
           <div style={{ position: "absolute", right: 0, top: 46, width: 320, background: "#FFFFFF", border: `1px solid ${C.border}`, borderRadius: 12, overflow: "hidden", boxShadow: "0 20px 56px rgba(0,0,0,.6)", zIndex: 100 }}>
             <div style={{ padding: "10px 14px", borderBottom: `1px solid ${C.border}`, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontSize: 12, fontWeight: 600, color: "#0A0A0A" }}>
-                Notifications{unread > 0 && <span style={{ marginLeft: 6, fontSize: 9, background: C.red, color: "#fff", padding: "1px 5px", borderRadius: 8, fontFamily: MONO }}>{unread}</span>}
+              <span style={{ fontSize: 13, fontWeight: 600, color: "#0A0A0A" }}>
+                Notifications{unread > 0 && <span style={{ marginLeft: 6, fontSize: 10, background: C.red, color: "#fff", padding: "1px 5px", borderRadius: 8, fontFamily: MONO }}>{unread}</span>}
               </span>
-              {unread > 0 && <span style={{ fontSize: 9, color: C.accent, cursor: "pointer", fontFamily: MONO }} onClick={onMarkAllRead}>Mark all read</span>}
+              {unread > 0 && <span style={{ fontSize: 10, color: C.accent, cursor: "pointer", fontFamily: MONO }} onClick={onMarkAllRead}>Mark all read</span>}
             </div>
             <div style={{ maxHeight: 280, overflowY: "auto" }}>
               {notifications.length === 0 && <div style={{ padding: "24px", textAlign: "center", color: C.muted, fontSize: 12 }}>✅ All caught up!</div>}
@@ -5502,8 +5514,8 @@ function Topbar({ title, subtitle, user, role, notifications, onMarkRead, onMark
                   style={{ padding: "9px 14px", borderBottom: `1px solid ${C.border}`, background: n.read ? "transparent" : "rgba(59,130,246,.04)", display: "flex", gap: 9, alignItems: "flex-start", cursor: "pointer", transition: "background .15s ease, padding-left .15s ease" }}>
                   <span style={{ fontSize: 14, flexShrink: 0 }}>{n.icon}</span>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 11, color: "#0A0A0A", lineHeight: 1.4 }}>{n.text}</div>
-                    <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO, marginTop: 2 }}>{n.time}</div>
+                    <div style={{ fontSize: 12, color: "#0A0A0A", lineHeight: 1.4 }}>{n.text}</div>
+                    <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO, marginTop: 2 }}>{n.time}</div>
                   </div>
                   {!n.read && <div style={{ width: 6, height: 6, borderRadius: "50%", background: C.accent, marginTop: 3, flexShrink: 0 }} />}
                 </div>
@@ -5517,10 +5529,10 @@ function Topbar({ title, subtitle, user, role, notifications, onMarkRead, onMark
         onMouseEnter={e => { e.currentTarget.style.background = "rgba(59,130,246,.06)"; e.currentTarget.style.borderRadius = "10px"; e.currentTarget.querySelector(".tp-av").style.transform = "scale(1.08)"; e.currentTarget.querySelector(".tp-av").style.boxShadow = "0 0 0 3px rgba(59,130,246,.2)"; }}
         onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.querySelector(".tp-av").style.transform = "none"; e.currentTarget.querySelector(".tp-av").style.boxShadow = "none"; }}
         style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, padding: "4px 8px", borderRadius: 10, transition: "background .2s ease", cursor: "default" }}>
-        <div className="tp-av" style={{ width: 32, height: 32, borderRadius: 8, background: rg, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 700, color: "#fff", transition: "transform .2s cubic-bezier(.34,1.56,.64,1), box-shadow .2s ease" }}>{user.avatar}</div>
+        <div className="tp-av" style={{ width: 34, height: 34, borderRadius: 9, background: rg, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 700, color: "#fff", transition: "transform .2s cubic-bezier(.34,1.56,.64,1), box-shadow .2s ease" }}>{user.avatar}</div>
         <div>
-          <div style={{ fontSize: 11, fontWeight: 600, color: "#0A0A0A" }}>{user.name}</div>
-          <div style={{ fontSize: 9, color: C.accent, fontFamily: MONO, textTransform: "capitalize" }}>{role}</div>
+          <div style={{ fontSize: 12, fontWeight: 600, color: "#0A0A0A" }}>{user.name}</div>
+          <div style={{ fontSize: 10, color: C.accent, fontFamily: MONO, textTransform: "capitalize" }}>{role}</div>
         </div>
       </div>
     </header>
@@ -5536,7 +5548,7 @@ function LoginPage({ onLogin, users }) {
   const [mouse, setMouse] = useState({ x: 0, y: 0 });
   const DEMO_CREDS = [];   // credentials managed via admin portal — VGL_LOGO is module-level
   const _unused = "data:image/jpeg;base64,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";
-  const inp = { width: "100%", padding: "10px 13px", borderRadius: 8, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 13, outline: "none", boxSizing: "border-box" };
+  const inp = { width: "100%", padding: "11px 14px", borderRadius: 8, border: `1px solid ${C.border}`, background: "#FAF7F4", color: "#0A0A0A", fontSize: 14, outline: "none", boxSizing: "border-box" };
 
   const login = async () => {
     setErr("");
@@ -5603,8 +5615,8 @@ function LoginPage({ onLogin, users }) {
           <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 42 }}>
             <div style={{ width: 42, height: 42, borderRadius: 11, background: GRAD_ACC, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 19, flexShrink: 0 }}>⏱️</div>
             <div>
-              <div style={{ fontFamily: SYNE, fontSize: 20, fontWeight: 800, color: "#0A0A0A" }}>Timezen</div>
-              <div style={{ fontSize: 9, color: C.muted, fontFamily: MONO }}>Employee Monitoring Portal</div>
+              <div style={{ fontFamily: SYNE, fontSize: 22, fontWeight: 800, color: "#0A0A0A" }}>Timezen</div>
+              <div style={{ fontSize: 10, color: C.muted, fontFamily: MONO }}>Employee Monitoring Portal</div>
             </div>
             <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
               <div style={{ width: 1, height: 36, background: C.border }} />
@@ -5616,15 +5628,15 @@ function LoginPage({ onLogin, users }) {
               </div>
             </div>
           </div>
-          <div style={{ fontFamily: SYNE, fontSize: 26, fontWeight: 800, color: "#0A0A0A", marginBottom: 6, animation: "wpFadeInUp .5s ease .1s backwards" }}>Welcome back</div>
-          <div style={{ fontSize: 13, color: C.muted, marginBottom: 28, animation: "wpFadeInUp .5s ease .2s backwards" }}>Sign in to your dashboard</div>
+          <div style={{ fontFamily: SYNE, fontSize: 30, fontWeight: 800, color: "#0A0A0A", marginBottom: 6, animation: "wpFadeInUp .5s ease .1s backwards" }}>Welcome back</div>
+          <div style={{ fontSize: 14, color: C.muted, marginBottom: 28, animation: "wpFadeInUp .5s ease .2s backwards" }}>Sign in to your dashboard</div>
 
           <div style={{ marginBottom: 12, animation: "wpFadeInUp .5s ease .3s backwards" }}>
-            <div style={{ fontSize: 9, fontWeight: 600, color: form.email ? C.accent : C.dim, marginBottom: 5, fontFamily: MONO, letterSpacing: ".05em", transition: "color .2s" }}>EMAIL</div>
+            <div style={{ fontSize: 11, fontWeight: 600, color: form.email ? C.accent : C.dim, marginBottom: 5, fontFamily: MONO, letterSpacing: ".05em", transition: "color .2s" }}>EMAIL</div>
             <input type="email" placeholder="Enter your email" value={form.email} onChange={e => setForm(p => ({ ...p, email: e.target.value }))} style={inp} onKeyDown={e => e.key === "Enter" && login()} />
           </div>
           <div style={{ marginBottom: 12, animation: "wpFadeInUp .5s ease .4s backwards" }}>
-            <div style={{ fontSize: 9, fontWeight: 600, color: form.password ? C.accent : C.dim, marginBottom: 5, fontFamily: MONO, letterSpacing: ".05em", transition: "color .2s" }}>PASSWORD</div>
+            <div style={{ fontSize: 11, fontWeight: 600, color: form.password ? C.accent : C.dim, marginBottom: 5, fontFamily: MONO, letterSpacing: ".05em", transition: "color .2s" }}>PASSWORD</div>
             <div style={{ position: "relative" }}>
               <input type={showPw ? "text" : "password"} placeholder="" value={form.password} onChange={e => setForm(p => ({ ...p, password: e.target.value }))} style={{ ...inp, paddingRight: 36 }} onKeyDown={e => e.key === "Enter" && login()} />
               <button onClick={() => setShowPw(v => !v)} style={{ position: "absolute", right: 9, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 15, color: C.muted, padding: 0, lineHeight: 1 }}>{showPw ? <EyeOffIcon /> : <EyeIcon />}</button>
@@ -5640,13 +5652,13 @@ function LoginPage({ onLogin, users }) {
           <button onClick={login} disabled={loading}
             onMouseEnter={e => { if (!loading) { e.currentTarget.style.transform = "translateY(-2px)"; e.currentTarget.style.boxShadow = `0 14px 28px -8px ${C.accent}88`; } }}
             onMouseLeave={e => { e.currentTarget.style.transform = "none"; e.currentTarget.style.boxShadow = "none"; }}
-            style={{ width: "100%", padding: "12px", borderRadius: 9, border: "none", background: loading ? C.border : GRAD_ACC, color: "#fff", fontSize: 14, fontWeight: 700, fontFamily: SYNE, cursor: loading ? "not-allowed" : "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 4, transition: "transform .2s cubic-bezier(.34,1.56,.64,1), box-shadow .2s ease", animation: "wpFadeInUp .5s ease .5s backwards" }}>
+            style={{ width: "100%", padding: "13px", borderRadius: 9, border: "none", background: loading ? C.border : GRAD_ACC, color: "#fff", fontSize: 15, fontWeight: 700, fontFamily: SYNE, cursor: loading ? "not-allowed" : "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 4, transition: "transform .2s cubic-bezier(.34,1.56,.64,1), box-shadow .2s ease", animation: "wpFadeInUp .5s ease .5s backwards" }}>
             {loading ? <span style={{ display: "flex", alignItems: "center", gap: 8 }}><span style={{ display: "inline-block", width: 14, height: 14, border: "2px solid rgba(255,255,255,.3)", borderTopColor: "#fff", borderRadius: "50%", animation: "wpSpin .7s linear infinite" }} />Signing in...</span> : "🔐 Sign In"}
           </button>
 
           <div style={{ marginTop: 20, background: "rgba(99,102,241,.06)", border: `1px solid ${C.accent2}25`, borderRadius: 9, padding: "10px 14px" }}>
-            <div style={{ fontSize: 10, fontWeight: 600, color: C.accent2, fontFamily: MONO, marginBottom: 4 }}> Access Policy</div>
-            <div style={{ fontSize: 10, color: C.muted, lineHeight: 1.6 }}>Accounts are managed by Admins and Team Leads.</div>
+            <div style={{ fontSize: 11, fontWeight: 600, color: C.accent2, fontFamily: MONO, marginBottom: 4 }}> Access Policy</div>
+            <div style={{ fontSize: 11, color: C.muted, lineHeight: 1.6 }}>Accounts are managed by Admins and Team Leads.</div>
           </div>
         </div>
       </div>
@@ -5684,14 +5696,14 @@ function LoginPage({ onLogin, users }) {
           </div>
 
           <div>
-            <div style={{ fontFamily: SYNE, fontSize: 22, fontWeight: 800, color: "#0A0A0A", marginBottom: 10, lineHeight: 1.2 }}>Monitor. Track.<br />Grow Together.</div>
-            <div style={{ fontSize: 12, color: C.muted, lineHeight: 1.8 }}>Unified portal for daily report tracking,<br />team monitoring, and missing-report alerts.</div>
+            <div style={{ fontFamily: SYNE, fontSize: 25, fontWeight: 800, color: "#0A0A0A", marginBottom: 10, lineHeight: 1.2 }}>Monitor. Track.<br />Grow Together.</div>
+            <div style={{ fontSize: 13, color: C.muted, lineHeight: 1.8 }}>Unified portal for daily report tracking,<br />team monitoring, and missing-report alerts.</div>
           </div>
 
           <div style={{ display: "flex", gap: 7, justifyContent: "center", flexWrap: "wrap" }}>
             {[["📋","Daily Reports"],["⚠️","Missing Alerts"],["📈","Analytics"],["🔐","Secure Access"]].map(([ic, lb]) => (
-              <div key={lb} style={{ padding: "6px 12px", borderRadius: 16, border: `1px solid ${C.border}`, fontSize: 11, color: C.dim, display: "flex", alignItems: "center", gap: 5, background: C.card }}>
-                <span>{ic}</span><span>{lb}</span>
+              <div key={lb} style={{ padding: "7px 14px", borderRadius: 16, border: `1px solid ${C.border}`, fontSize: 12, color: C.dim, display: "flex", alignItems: "center", gap: 6, background: C.card, boxShadow: "0 1px 3px rgba(0,0,0,.04)" }}>
+                <span>{ic}</span><span style={{ fontWeight: 500 }}>{lb}</span>
               </div>
             ))}
           </div>
