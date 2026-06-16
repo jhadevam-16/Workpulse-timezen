@@ -9,8 +9,110 @@ const rateLimit   = require("express-rate-limit");  // npm i express-rate-limit
 
 const SALT_ROUNDS = 12;   // increased from 10 for stronger hashing
 
+/* Pre-computed bcrypt hash (cost = SALT_ROUNDS) used as a constant-time
+   decoy when an email isn't found at login. Comparing the supplied password
+   against this makes the "unknown email" path take the same time as the
+   "real email, wrong password" path — defeats username enumeration by timing. */
+const DUMMY_PW_HASH = bcrypt.hashSync("workpulse-decoy-not-a-real-password", SALT_ROUNDS);
+
 const app  = express();
 const PORT = process.env.PORT || 6011;
+
+/* ══════════════════════════════════════════════════════════════
+   AUTH TOKENS  —  dependency-free, HMAC-SHA256 signed (JWT-style)
+   ──────────────────────────────────────────────────────────────
+   Issued at login, verified on every /api request. Fixes the
+   "Improper Access Control" finding: identity is now enforced at
+   the service layer, not just the UI.
+   ══════════════════════════════════════════════════════════════ */
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;   // 12-hour sessions
+
+const JWT_SECRET = (() => {
+  const fromEnv = process.env.JWT_SECRET || "";
+  if (fromEnv && fromEnv.length >= 32 && fromEnv !== "change-me-to-a-long-random-secret-at-least-32-chars-please") {
+    return fromEnv;
+  }
+  /* Fail safe, not closed: generate a strong ephemeral secret so the
+     server still starts in dev. Tokens won't survive a restart — set a
+     real JWT_SECRET in .env to make sessions persistent. */
+  console.warn("[WorkPulse] ⚠️  JWT_SECRET is unset/placeholder. Using a random ephemeral secret — all users will be logged out on every server restart. Set JWT_SECRET in .env for production.");
+  return crypto.randomBytes(48).toString("hex");
+})();
+
+const b64url = buf =>
+  Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+function signToken(payload) {
+  const body = b64url(JSON.stringify({ ...payload, exp: Date.now() + TOKEN_TTL_MS }));
+  const sig  = b64url(crypto.createHmac("sha256", JWT_SECRET).update(body).digest());
+  return `${body}.${sig}`;
+}
+
+function verifyToken(token) {
+  if (!token || typeof token !== "string" || token.indexOf(".") === -1) return null;
+  const [body, sig] = token.split(".");
+  if (!body || !sig) return null;
+  const expected = b64url(crypto.createHmac("sha256", JWT_SECRET).update(body).digest());
+  const a = Buffer.from(sig), b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;   // constant-time
+  let payload;
+  try {
+    payload = JSON.parse(Buffer.from(body.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString());
+  } catch (_) { return null; }
+  if (!payload || typeof payload.exp !== "number" || Date.now() > payload.exp) return null;
+  return payload;   // { id, email, role, leadId, name, exp }
+}
+
+/* Verify the Bearer token and attach req.auth. Used by the global guard. */
+function authMiddleware(req, res, next) {
+  const hdr   = req.headers["authorization"] || "";
+  const token = hdr.startsWith("Bearer ") ? hdr.slice(7) : null;
+  const payload = verifyToken(token);
+  if (!payload) return res.status(401).json({ error: "Authentication required. Please sign in again." });
+  req.auth = payload;
+  next();
+}
+
+/* Role gate — use inside a route after authMiddleware has run. */
+function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!req.auth || !roles.includes(req.auth.role)) {
+      return res.status(403).json({ error: "You don't have permission to perform this action." });
+    }
+    next();
+  };
+}
+
+/* Lowercased set of emails a lead is allowed to see/manage: their team + self. */
+async function leadScopeEmails(p, auth) {
+  const team = await p.request()
+    .input("LeadID", sql.VarChar(20), auth.id)
+    .query(`SELECT Email FROM WorkPulse_Users WHERE Lead_ID = @LeadID`);
+  const emails = team.recordset.map(r => (r.Email || "").toLowerCase());
+  emails.push((auth.email || "").toLowerCase());
+  return emails;
+}
+
+/* Authorize a mutation (update/delete) on a single timelog row by PK.
+   Allowed: the row's owner, any admin, or the owner's lead.
+   Returns { error, status } on denial, or { ok:true, row } when permitted. */
+async function assertCanModifyTimelog(p, auth, rowId) {
+  const found = await p.request()
+    .input("ID", sql.Int, parseInt(rowId))
+    .query(`SELECT ID, Email_ID FROM WorkPulse_TimeLog WHERE ID = @ID`);
+  const row = found.recordset[0];
+  if (!row) return { error: "Report not found", status: 404 };
+
+  const ownerEmail = (row.Email_ID || "").toLowerCase();
+  if (auth.role === "admin") return { ok: true, row };
+  if (ownerEmail === (auth.email || "").toLowerCase()) return { ok: true, row };
+
+  if (auth.role === "lead") {
+    const team = await leadScopeEmails(p, auth);
+    if (team.includes(ownerEmail)) return { ok: true, row };
+  }
+  return { error: "You don't have permission to modify this report.", status: 403 };
+}
 
 /* ══════════════════════════════════════════════════════════════
    SECURITY HARDENING
@@ -181,6 +283,23 @@ app.use("/api/users/add",            adminLimiter);
 app.use("/api/users/delete",         adminLimiter);
 app.use("/api/timelog/clear",        adminLimiter);
 app.use("/api/",                     apiLimiter);
+
+/* ══════════════════════════════════════════════════════════════
+   GLOBAL AUTH GUARD
+   Every /api route requires a valid login token EXCEPT the two
+   public bootstrap/login endpoints below. This is the core fix for
+   the "Improper Access Control" finding — no endpoint can be reached
+   anonymously anymore.
+   ══════════════════════════════════════════════════════════════ */
+const PUBLIC_API_PATHS = new Set([
+  "/api/auth/login",
+  "/api/auth/seed-admin",   // one-time bootstrap; self-guards (fails if an admin exists)
+]);
+app.use((req, res, next) => {
+  if (!req.path.startsWith("/api/")) return next();   // static assets, etc.
+  if (PUBLIC_API_PATHS.has(req.path)) return next();
+  return authMiddleware(req, res, next);
+});
 
 /* ══════════════════════════════════════════════════════════════
    DATABASE CONFIG — fill in your SQL Server details below
@@ -370,22 +489,38 @@ app.get("/api/timelog", async (req, res) => {
     const limit    = limitAll ? 100000 : (parseInt(req.query.limit) || 2000);
     const offset   = parseInt(req.query.offset) || 0;
 
+    /* ── Row-level scoping by role ──
+       admin    → all rows
+       lead     → own rows + their team members' rows
+       employee → own rows only                              */
+    const reqDb = p.request();
+    let where = "";
+    if (req.auth.role !== "admin") {
+      const emails = req.auth.role === "lead"
+        ? await leadScopeEmails(p, req.auth)
+        : [(req.auth.email || "").toLowerCase()];
+      emails.forEach((e, i) => reqDb.input(`e${i}`, sql.VarChar(150), e));
+      where = `WHERE LOWER(Email_ID) IN (${emails.map((_, i) => `@e${i}`).join(",")})`;
+    }
+
     const query = limitAll
       ? `SELECT ID, Name, Email_ID,
                CONVERT(VARCHAR(10), Date, 120) AS Date,
                Location, Minutes_Worked, Project_Name, JIRA_No,
                Task_Type, Destination, Description, Submitted_At
          FROM WorkPulse_TimeLog
+         ${where}
          ORDER BY ID DESC`
       : `SELECT ID, Name, Email_ID,
                CONVERT(VARCHAR(10), Date, 120) AS Date,
                Location, Minutes_Worked, Project_Name, JIRA_No,
                Task_Type, Destination, Description, Submitted_At
          FROM WorkPulse_TimeLog
+         ${where}
          ORDER BY ID DESC
          OFFSET ${offset} ROWS FETCH NEXT ${limit} ROWS ONLY`;
 
-    const result = await p.request().query(query);
+    const result = await reqDb.query(query);
     res.json({ rows: result.recordset });
   } catch (e) {
     console.error("[WorkPulse] GET /timelog:", e.message);
@@ -411,9 +546,14 @@ app.get("/api/timelog/count", async (req, res) => {
    Returns the new integer ID so the client can use it for
    subsequent update / delete calls.                              */
 app.post("/api/timelog/add", async (req, res) => {
-  const { name, email, date, location, minutes, project, jiraNo, task, destination, description } = req.body;
+  const { date, location, minutes, project, jiraNo, task, destination, description } = req.body;
 
-  if (!email || !date) return res.status(400).json({ error: "email and date are required" });
+  if (!date) return res.status(400).json({ error: "date is required" });
+
+  /* Identity is taken from the verified token, NOT the request body —
+     a user can only log time for themselves. */
+  const email = (req.auth.email || "").toLowerCase();
+  const name  = req.auth.name || req.body.name || "";
 
   try {
     const p      = await getPool();
@@ -456,7 +596,13 @@ app.post("/api/timelog/update", async (req, res) => {
   if (!id) return res.status(400).json({ error: "id (integer PK) is required" });
 
   try {
-    const p      = await getPool();
+    const p = await getPool();
+
+    /* ── Ownership check ── only the row's owner, an admin, or the
+       owner's lead may edit it. Closes the IDOR on this endpoint. */
+    const owner = await assertCanModifyTimelog(p, req.auth, id);
+    if (owner.error) return res.status(owner.status).json({ error: owner.error });
+
     const result = await p.request()
       .input("ID",            sql.Int,               parseInt(id))
       .input("Location",      sql.VarChar(100),      location    || "")
@@ -495,7 +641,12 @@ app.post("/api/timelog/delete", async (req, res) => {
   if (!id) return res.status(400).json({ error: "id (integer PK) is required" });
 
   try {
-    const p      = await getPool();
+    const p = await getPool();
+
+    /* Same ownership rule as update — no deleting other people's rows by ID. */
+    const owner = await assertCanModifyTimelog(p, req.auth, id);
+    if (owner.error) return res.status(owner.status).json({ error: owner.error });
+
     const result = await p.request()
       .input("ID", sql.Int, parseInt(id))
       .query(`DELETE FROM WorkPulse_TimeLog WHERE ID = @ID`);
@@ -510,18 +661,12 @@ app.post("/api/timelog/delete", async (req, res) => {
 
 /* POST /api/timelog/clear  →  delete ALL rows (admin only) */
 app.post("/api/timelog/clear", async (req, res) => {
-  const { requesterId } = req.body;
+  /* Admin-only — derived from the verified token, not a forgeable body field. */
+  if (req.auth.role !== "admin") {
+    return res.status(403).json({ error: "Only admins can clear the time log" });
+  }
   try {
     const p = await getPool();
-    /* Verify the requester is an admin before wiping all data */
-    if (requesterId) {
-      const chk = await p.request()
-        .input("ID", sql.VarChar(20), requesterId)
-        .query(`SELECT Role FROM WorkPulse_Users WHERE ID = @ID`);
-      if (!chk.recordset[0] || chk.recordset[0].Role !== "admin") {
-        return res.status(403).json({ error: "Only admins can clear the time log" });
-      }
-    }
     await p.request().query(`DELETE FROM WorkPulse_TimeLog`);
     console.log("[WorkPulse] 🧹 Cleared WorkPulse_TimeLog");
     res.json({ ok: true });
@@ -534,11 +679,24 @@ app.post("/api/timelog/clear", async (req, res) => {
 /* GET /api/timelog/export-csv  →  stream CSV download */
 app.get("/api/timelog/export-csv", async (req, res) => {
   try {
-    const p      = await getPool();
-    const result = await p.request().query(`
+    const p = await getPool();
+
+    /* Same role-based row scoping as GET /timelog — a CSV export must not
+       leak rows the caller isn't allowed to see. */
+    const reqDb = p.request();
+    let where = "";
+    if (req.auth.role !== "admin") {
+      const emails = req.auth.role === "lead"
+        ? await leadScopeEmails(p, req.auth)
+        : [(req.auth.email || "").toLowerCase()];
+      emails.forEach((e, i) => reqDb.input(`e${i}`, sql.VarChar(150), e));
+      where = `WHERE LOWER(Email_ID) IN (${emails.map((_, i) => `@e${i}`).join(",")})`;
+    }
+
+    const result = await reqDb.query(`
       SELECT Name, Email_ID, Date, Location, Minutes_Worked,
              Project_Name, JIRA_No, Task_Type, Destination, Description, Submitted_At
-      FROM WorkPulse_TimeLog ORDER BY ID ASC
+      FROM WorkPulse_TimeLog ${where} ORDER BY ID ASC
     `);
 
     const esc = v => {
@@ -590,7 +748,7 @@ app.get("/api/users", async (req, res) => {
    PASSWORD is intentionally NEVER updated here — use /api/users/add
    for new users (password hashed there) and /api/users/update-password
    to change an existing user's password.                        */
-app.post("/api/users/sync", async (req, res) => {
+app.post("/api/users/sync", requireRole("admin"), async (req, res) => {
   const { users } = req.body;
   if (!Array.isArray(users) || users.length === 0) {
     return res.status(400).json({ error: "users array (non-empty) required" });
@@ -679,6 +837,19 @@ app.post("/api/users/add", async (req, res) => {
     return res.status(400).json({ error: "role must be admin, lead, or employee" });
   }
 
+  /* Authorization: admins may create anyone. Leads may only add
+     employees, and only onto their own team. Everyone else: denied. */
+  if (req.auth.role === "lead") {
+    if (role !== "employee") {
+      return res.status(403).json({ error: "Leads can only add employees." });
+    }
+    if ((leadId || "") !== req.auth.id) {
+      return res.status(403).json({ error: "Leads can only add members to their own team." });
+    }
+  } else if (req.auth.role !== "admin") {
+    return res.status(403).json({ error: "You don't have permission to create accounts." });
+  }
+
   const pwErr = validatePassword(password);
   if (pwErr) return res.status(400).json({ error: pwErr });
 
@@ -732,13 +903,23 @@ app.post("/api/users/delete", async (req, res) => {
   try {
     const p = await getPool();
 
-    /* Fetch the user to get their email and role */
+    /* Fetch the user to get their email, role and lead */
     const found = await p.request()
       .input("ID", sql.VarChar(20), id)
-      .query(`SELECT ID, Email, Role FROM WorkPulse_Users WHERE ID = @ID`);
+      .query(`SELECT ID, Email, Role, Lead_ID FROM WorkPulse_Users WHERE ID = @ID`);
 
     const row = found.recordset[0];
     if (!row) return res.status(404).json({ error: "User not found" });
+
+    /* Authorization: admins may delete anyone; leads may delete only
+       employees on their own team; employees may delete no one. */
+    if (req.auth.role === "lead") {
+      if (row.Role !== "employee" || (row.Lead_ID || "") !== req.auth.id) {
+        return res.status(403).json({ error: "Leads can only remove members of their own team." });
+      }
+    } else if (req.auth.role !== "admin") {
+      return res.status(403).json({ error: "You don't have permission to delete accounts." });
+    }
 
     /* Protect the last admin — must always be at least one */
     if (row.Role === "admin") {
@@ -782,6 +963,19 @@ app.post("/api/users/update-profile", async (req, res) => {
 
   try {
     const p = await getPool();
+
+    /* Authorization: a user may edit their own profile; admins may edit
+       anyone; leads may edit members of their own team. */
+    if (req.auth.id !== id && req.auth.role !== "admin") {
+      let allowed = false;
+      if (req.auth.role === "lead") {
+        const tgt = await p.request()
+          .input("ID", sql.VarChar(20), id)
+          .query(`SELECT Lead_ID FROM WorkPulse_Users WHERE ID = @ID`);
+        allowed = tgt.recordset[0] && (tgt.recordset[0].Lead_ID || "") === req.auth.id;
+      }
+      if (!allowed) return res.status(403).json({ error: "You don't have permission to edit this profile." });
+    }
 
     /* Check the new email isn't already taken by a different user */
     const conflict = await p.request()
@@ -836,7 +1030,21 @@ app.post("/api/users/update-password", async (req, res) => {
   if (pwErr) return res.status(400).json({ error: pwErr });
 
   try {
-    const p        = await getPool();
+    const p = await getPool();
+
+    /* Authorization: self, admin, or the user's lead. Without this, anyone
+       could reset any account's password by ID (no current-password check). */
+    if (req.auth.id !== id && req.auth.role !== "admin") {
+      let allowed = false;
+      if (req.auth.role === "lead") {
+        const tgt = await p.request()
+          .input("ID", sql.VarChar(20), id)
+          .query(`SELECT Lead_ID FROM WorkPulse_Users WHERE ID = @ID`);
+        allowed = tgt.recordset[0] && (tgt.recordset[0].Lead_ID || "") === req.auth.id;
+      }
+      if (!allowed) return res.status(403).json({ error: "You don't have permission to reset this password." });
+    }
+
     const hashedPw = await bcrypt.hash(newPassword, SALT_ROUNDS);
     await p.request()
       .input("ID",       sql.VarChar(20),  id)
@@ -858,6 +1066,11 @@ app.post("/api/users/change-password", async (req, res) => {
   const { id, currentPassword, newPassword } = req.body;
   if (!id || !currentPassword || !newPassword) {
     return res.status(400).json({ error: "id, currentPassword, and newPassword are required" });
+  }
+
+  /* A user may only change their own password (admins may change anyone's). */
+  if (req.auth.id !== id && req.auth.role !== "admin") {
+    return res.status(403).json({ error: "You can only change your own password." });
   }
 
   const pwErr = validatePassword(newPassword);
@@ -982,28 +1195,45 @@ app.post("/api/auth/login", async (req, res) => {
       .query(`SELECT * FROM WorkPulse_Users WHERE LOWER(Email) = @Email`);
 
     const row = result.recordset[0];
-    if (!row) {
-      console.log(`[WorkPulse] Login failed — no user found for email: ${email.replace(/^(.{3}).*(@.*)$/, "$1***$2")}`);
+    const maskedEmail = email.replace(/^(.{3}).*(@.*)$/, "$1***$2");
+
+    /* Always run a bcrypt comparison — against the real hash if the account
+       exists, or a fixed decoy hash if it doesn't. This keeps response time
+       identical whether or not the email is registered, so an attacker can't
+       enumerate valid accounts by timing the response. */
+    const match = await bcrypt.compare(password, row ? row.Password : DUMMY_PW_HASH);
+
+    /* Identical generic response for "no such email" AND "wrong password" —
+       neither reveals whether the account exists. */
+    if (!row || !match) {
+      console.log(`[WorkPulse] Login failed for: ${maskedEmail}`);
       return res.status(401).json({ error: "Invalid email or password" });
     }
 
-    /* Reject inactive accounts before even checking the password */
+    /* Credentials are valid. Only now is it safe to disclose an inactive
+       account — doing so requires the correct password, so it's not an
+       enumeration vector. */
     if (row.Status !== "active") {
-      console.log(`[WorkPulse] Login blocked — account inactive: ${email.replace(/^(.{3}).*(@.*)$/, "$1***$2")}`);
-      return res.status(401).json({ error: "Your account is inactive. Contact your administrator." });
+      console.log(`[WorkPulse] Login blocked — account inactive: ${maskedEmail}`);
+      return res.status(403).json({ error: "Your account is inactive. Contact your administrator." });
     }
 
-    /* Mask email in logs — only show first 3 chars + domain */
-    const maskedEmail = row.Email.replace(/^(.{3}).*(@.*)$/, "$1***$2");
-    console.log(`[WorkPulse] Login attempt for: ${maskedEmail}`);
+    console.log(`[WorkPulse] Login success for: ${maskedEmail}`);
 
-    const match = await bcrypt.compare(password, row.Password);
-
-    if (!match) return res.status(401).json({ error: "Invalid email or password" });
+    /* Issue a signed session token — the client sends this on every
+       subsequent request and the server verifies identity + role from it. */
+    const token = signToken({
+      id:     row.ID,
+      email:  (row.Email || "").toLowerCase(),
+      role:   row.Role,
+      leadId: row.Lead_ID || "",
+      name:   row.Full_Name || "",
+    });
 
     /* Return the user record, never the password hash */
     res.json({
       ok:   true,
+      token,
       user: {
         id:        row.ID,
         name:      row.Full_Name,
@@ -1069,7 +1299,21 @@ app.post("/api/teams/rename", async (req, res) => {
     return res.status(400).json({ error: "New name must differ from old name" });
   }
   try {
-    const p      = await getPool();
+    const p = await getPool();
+
+    /* Authorization: admins may rename any team; a lead may rename only
+       their own team (their current Team must match oldName). */
+    if (req.auth.role === "lead") {
+      const me = await p.request()
+        .input("ID", sql.VarChar(20), req.auth.id)
+        .query(`SELECT Team FROM WorkPulse_Users WHERE ID = @ID`);
+      if (!me.recordset[0] || (me.recordset[0].Team || "").trim() !== oldName.trim()) {
+        return res.status(403).json({ error: "Leads can only rename their own team." });
+      }
+    } else if (req.auth.role !== "admin") {
+      return res.status(403).json({ error: "You don't have permission to rename teams." });
+    }
+
     const result = await p.request()
       .input("OldName", sql.VarChar(50), oldName.trim())
       .input("NewName", sql.VarChar(50), newName.trim())

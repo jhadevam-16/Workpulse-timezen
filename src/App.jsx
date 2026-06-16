@@ -86,12 +86,41 @@ const INITIAL_USERS = [];  // kept so useState(INITIAL_USERS) compiles without c
 */
 const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:6011/api";
 
+/*  ─── AUTH TOKEN ───────────────────────────────────────────────
+    The server issues a signed token at login; we send it as a
+    Bearer header on every API call so the backend can verify
+    identity + role. Persisted in localStorage so it survives a
+    page reload.                                                    */
+let _authToken = null;
+try { _authToken = localStorage.getItem("wp_token") || null; } catch (_) { /* ignore */ }
+
+function setAuthToken(t) {
+  _authToken = t || null;
+  try {
+    if (t) localStorage.setItem("wp_token", t);
+    else   localStorage.removeItem("wp_token");
+  } catch (_) { /* ignore */ }
+}
+
+/* fetch wrapper that attaches the Bearer token and, on a 401, clears
+   the session and signals the app to log out. */
+async function apiFetch(url, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if (_authToken) headers["Authorization"] = `Bearer ${_authToken}`;
+  const res = await fetch(url, { ...opts, headers });
+  if (res.status === 401) {
+    setAuthToken(null);
+    try { window.dispatchEvent(new Event("wp-auth-expired")); } catch (_) { /* ignore */ }
+  }
+  return res;
+}
+
 /*  TIMELOG API  */
 
 /* Load all timelog rows from SQL and reconstruct report objects */
 async function dbLoadReports(allUsers) {
   try {
-    const res = await fetch(`${API_BASE}/timelog`);
+    const res = await apiFetch(`${API_BASE}/timelog`);
     if (!res.ok) return [];
     const { rows } = await res.json();
     if (!rows || rows.length === 0) return [];
@@ -153,7 +182,7 @@ async function dbLoadReports(allUsers) {
 /* Insert one report row  Submitted_At is auto-stamped by the DB.
    Returns { ok, dbId, count } so the caller can store the integer PK. */
 async function dbAddReport(entry) {
-  const res = await fetch(`${API_BASE}/timelog/add`, {
+  const res = await apiFetch(`${API_BASE}/timelog/add`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -181,7 +210,7 @@ async function dbUpdateReport(report, updatedData) {
   if (!report.dbId) { console.warn("[WorkPulse] dbUpdateReport: no dbId on report"); return; }
   try {
     const merged = { ...report, ...updatedData };
-    await fetch(`${API_BASE}/timelog/update`, {
+    await apiFetch(`${API_BASE}/timelog/update`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -203,7 +232,7 @@ async function dbUpdateReport(report, updatedData) {
 async function dbDeleteReport(report) {
   if (!report.dbId) { console.warn("[WorkPulse] dbDeleteReport: no dbId on report"); return; }
   try {
-    await fetch(`${API_BASE}/timelog/delete`, {
+    await apiFetch(`${API_BASE}/timelog/delete`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id: report.dbId }),
@@ -214,7 +243,7 @@ async function dbDeleteReport(report) {
 /* Get total row count */
 async function dbGetRowCount() {
   try {
-    const res = await fetch(`${API_BASE}/timelog/count`);
+    const res = await apiFetch(`${API_BASE}/timelog/count`);
     const { count } = await res.json();
     return count || 0;
   } catch (_) { return 0; }
@@ -223,7 +252,7 @@ async function dbGetRowCount() {
 /* Trigger CSV download from SQL export endpoint */
 async function dbDownloadCSV() {
   try {
-    const res  = await fetch(`${API_BASE}/timelog/export-csv`);
+    const res  = await apiFetch(`${API_BASE}/timelog/export-csv`);
     const blob = await res.blob();
     const url  = URL.createObjectURL(blob);
     const a    = Object.assign(document.createElement("a"), {
@@ -236,7 +265,7 @@ async function dbDownloadCSV() {
 /* Delete all timelog rows  server verifies the requester is an admin */
 async function dbClearTimelog(userId) {
   try {
-    await fetch(`${API_BASE}/timelog/clear`, {
+    await apiFetch(`${API_BASE}/timelog/clear`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ requesterId: userId || "" }),
@@ -249,7 +278,7 @@ async function dbClearTimelog(userId) {
 /* Load all users from SQL and map DB columns  app object shape */
 async function dbLoadUsers() {
   try {
-    const res = await fetch(`${API_BASE}/users`);
+    const res = await apiFetch(`${API_BASE}/users`);
     if (!res.ok) return [];
     const { users } = await res.json();
     if (!users || users.length === 0) return [];
@@ -283,7 +312,7 @@ async function dbLoadUsers() {
 async function dbSyncUsers(users) {
   try {
     const safeUsers = users.map(({ password: _pw, ...rest }) => rest);
-    await fetch(`${API_BASE}/users/sync`, {
+    await apiFetch(`${API_BASE}/users/sync`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ users: safeUsers }),
@@ -295,7 +324,7 @@ async function dbSyncUsers(users) {
    Returns { leadId -> teamName } map, e.g. { l1: "AI/ML", l2: "ERP", l3: "QA" }  */
 async function dbFetchTeamNames() {
   try {
-    const res = await fetch(`${API_BASE}/teams/names`);
+    const res = await apiFetch(`${API_BASE}/teams/names`);
     if (!res.ok) return null;
     const { teams } = await res.json();
     // teams = [{ leadId: "l1", teamName: "AI/ML" }, ...]
@@ -310,7 +339,7 @@ async function dbFetchTeamNames() {
    Uses IF NOT EXISTS so it never overwrites a renamed team.      */
 async function dbSeedTeamNames(leads) {
   try {
-    await fetch(`${API_BASE}/teams/seed`, {
+    await apiFetch(`${API_BASE}/teams/seed`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -324,7 +353,7 @@ async function dbSeedTeamNames(leads) {
 
 /* Rename a team  updates WorkPulse_Users AND WorkPulse_Teams */
 async function dbRenameTeam(oldName, newName, leadId) {
-  const res = await fetch(`${API_BASE}/teams/rename`, {
+  const res = await apiFetch(`${API_BASE}/teams/rename`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ oldName, newName, leadId }),
@@ -339,7 +368,7 @@ async function dbRenameTeam(oldName, newName, leadId) {
 
 /* Hard-delete a user account  also removes their timelog rows server-side */
 async function dbDeleteUser(id) {
-  const res = await fetch(`${API_BASE}/users/delete`, {
+  const res = await apiFetch(`${API_BASE}/users/delete`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id }),
@@ -354,7 +383,7 @@ async function dbDeleteUser(id) {
    Uses the dedicated /update-profile endpoint (plain SQL UPDATE)
    instead of the sync MERGE so FK CASCADE on Email works reliably. */
 async function dbUpdateProfile(id, { name, email, pos, avatar }) {
-  const res = await fetch(`${API_BASE}/users/update-profile`, {
+  const res = await apiFetch(`${API_BASE}/users/update-profile`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id, name, email, pos, avatar }),
@@ -366,7 +395,7 @@ async function dbUpdateProfile(id, { name, email, pos, avatar }) {
   return res.json(); // { ok: true }
 }
 async function dbAddUser(userData) {
-  const res = await fetch(`${API_BASE}/users/add`, {
+  const res = await apiFetch(`${API_BASE}/users/add`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(userData),
@@ -382,7 +411,7 @@ async function dbAddUser(userData) {
    Used by the forgot-password flow  errors are thrown so the
    caller's catch block can show the failure to the user.        */
 async function dbUpdatePassword(id, newPassword) {
-  const res = await fetch(`${API_BASE}/users/update-password`, {
+  const res = await apiFetch(`${API_BASE}/users/update-password`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id, newPassword }),
@@ -396,7 +425,7 @@ async function dbUpdatePassword(id, newPassword) {
 
 /* Verify current password and change to new  returns { ok } or throws with server error message */
 async function dbChangePassword(id, currentPassword, newPassword) {
-  const res = await fetch(`${API_BASE}/users/change-password`, {
+  const res = await apiFetch(`${API_BASE}/users/change-password`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id, currentPassword, newPassword }),
@@ -410,6 +439,8 @@ async function dbChangePassword(id, currentPassword, newPassword) {
 
 /* Server-side login  validates against bcrypt hash in DB */
 async function dbServerLogin(email, password, turnstileToken) {
+  /* Plain fetch (not apiFetch): a 401 here means "wrong credentials",
+     which must surface as an error — not trigger the session-expired flow. */
   const res = await fetch(`${API_BASE}/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -425,7 +456,7 @@ async function dbServerLogin(email, password, turnstileToken) {
       : (raw || "Invalid email or password");
     throw new Error(safeMsg);
   }
-  return res.json(); // { ok, user }
+  return res.json(); // { ok, user, token }
 }
 
 
@@ -5556,8 +5587,8 @@ function LoginPage({ onLogin, users }) {
     if (!turnstileToken) { setErr("Please complete the security check."); return; }
     setLoading(true);
     try {
-      const { user: found } = await dbServerLogin(form.email.trim(), form.password.trim(), turnstileToken);
-      if (found) onLogin(found);
+      const { user: found, token } = await dbServerLogin(form.email.trim(), form.password.trim(), turnstileToken);
+      if (found) { setAuthToken(token); onLogin(found); }
       else { setErr("Invalid email or password."); setLoading(false); }
     } catch (e) {
       setErr(e.message || "Invalid email or password.");
@@ -5889,8 +5920,16 @@ export default function App() {
     localStorage.removeItem("wp_session");
     localStorage.removeItem("wp_page");
     localStorage.removeItem("wp_session_ts");
+    setAuthToken(null);   // drop the API session token
     setUser(null); setRole(null); setPage("dashboard"); setReadIds(new Set());
   }, []);
+
+  /* ── Auto-logout when the API reports the token is invalid/expired ── */
+  useEffect(() => {
+    const onAuthExpired = () => handleLogout();
+    window.addEventListener("wp-auth-expired", onAuthExpired);
+    return () => window.removeEventListener("wp-auth-expired", onAuthExpired);
+  }, [handleLogout]);
 
   /* ── Security: auto-logout after 30 min of inactivity ── */
   const IDLE_TIMEOUT = 30 * 60 * 1000; // 30 minutes
