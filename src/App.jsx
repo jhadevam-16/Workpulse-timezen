@@ -84,7 +84,7 @@ const INITIAL_USERS = [];  // kept so useState(INITIAL_USERS) compiles without c
      WorkPulse_TimeLog   every Log Time submission
      WorkPulse_Users     all user accounts (auto-synced)
 */
-const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:6011/api";
+const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:0000/api";
 
 /*  ─── AUTH TOKEN ───────────────────────────────────────────────
     The server issues a signed token at login; we send it as a
