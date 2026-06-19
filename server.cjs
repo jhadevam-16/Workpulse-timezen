@@ -16,7 +16,7 @@ const SALT_ROUNDS = 12;   // increased from 10 for stronger hashing
 const DUMMY_PW_HASH = bcrypt.hashSync("workpulse-decoy-not-a-real-password", SALT_ROUNDS);
 
 const app  = express();
-const PORT = process.env.PORT || 6011;
+const PORT = process.env.PORT || 0000;
 
 /* ══════════════════════════════════════════════════════════════
    AUTH TOKENS  —  dependency-free, HMAC-SHA256 signed (JWT-style)
